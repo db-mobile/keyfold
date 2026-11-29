@@ -184,6 +184,14 @@ Rules:
 - Deleting a profile deletes its index folder. "Clear index" per connection
   drops the folder; the next connect rescans.
 - The profile list shows each connection's index size on disk.
+- Amended 2026-11-29: a connection can carry a group name, and the list
+  shows one section per group. The group and the order of the connections
+  are part of the profile file; there are no folder objects.
+- Amended 2026-11-29: connections can be exported to a file and imported
+  from one. The file holds what the editor shows and nothing else: no
+  password, no passphrase, no connection id. An import adds connections
+  under new ids and never changes a stored one; their secrets are entered
+  again or asked for at the first connect.
 - One global setting moves the cache root to another disk. Indexes for several
   10M-key databases reach tens of gigabytes.
 - Index files are created with user-only permissions. Key names often carry

@@ -48,8 +48,12 @@ that left it open and what it would take.
   Still living with the session or the index file: trigram table on or off
   (step six), fold rules and renamed levels (step four), the live-updates
   flag (step eight).
-- No reordering, grouping or duplicating of stored connections, no "test
-  connection" in the editor, no import or export.
+- Groups (a name on the connection) and reordering within a group exist
+  since 2026-11-29. Still open: drag and drop, folders as objects that can
+  be collapsed or renamed in one place, moving a connection past another
+  group's section (it changes groups in the editor).
+- No duplicating of stored connections, no "test connection" in the
+  editor, no import or export.
 - Global settings: fold thresholds (step four), auto-index threshold
   (currently 20M keys in `session.rs`).
 

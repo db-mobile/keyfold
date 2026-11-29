@@ -118,7 +118,7 @@ export function createAppModel() {
         const ssh: SshSettings | null = m ? { user: m[1], host: m[2], port: Number(m[3] ?? 22), auth: keyPath ? "key" : "agent", keyPath: keyPath || null, certPath: null, useConfig: false, jump: null } : null;
         autoTrust = ssh !== null;
         const saved = await api.profileSave(
-          { id: null, name: "smoke test", host: u.host, port: u.port, socket: u.socket, sentinel: null, db: u.db, username: u.username, tls: u.tls, tlsInsecure: u.tlsInsecure, tlsFiles: { ca: null, cert: null, key: null }, tag: "dev", scanProfile: null, scanTarget: "auto", ephemeralIndex: null, indexMode: null, ssh },
+          { id: null, name: "smoke test", group: null, host: u.host, port: u.port, socket: u.socket, sentinel: null, db: u.db, username: u.username, tls: u.tls, tlsInsecure: u.tlsInsecure, tlsFiles: { ca: null, cert: null, key: null }, tag: "dev", scanProfile: null, scanTarget: "auto", ephemeralIndex: null, indexMode: null, ssh },
           u.password,
         );
         api.log("info", `autoprofile saved ${JSON.stringify(saved)}`);

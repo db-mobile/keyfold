@@ -155,6 +155,14 @@ back to the stored connection. "Quick connect by URL" stores nothing.
 `KEYFOLD_AUTOPROFILE=<url>` stores, connects, lists and deletes a
 connection, for smoke tests.
 
+A connection can carry a group name. The list shows one section per
+group, ungrouped connections first, then each group where it first appears
+in the file. There are no folder objects: a group exists while a
+connection names it. The order within a group is the order in
+`profiles.json`; "Move up" and "Move down" in a connection's menu, or
+Alt+Up and Alt+Down on a focused row, swap it with its neighbour of the
+same group (`ProfileStore::shift`, `profile_move`).
+
 Index folders that belong to no stored connection (a connect by URL leaves
 one per server and database) are listed below the URL field as "Other
 indexes" with their size and a "Clear index" action (`indexes_orphans`,

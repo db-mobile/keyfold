@@ -16,8 +16,16 @@ export interface ConnectionsProps {
   onPreferences: () => void;
 }
 
+/// The connections of one group, in their stored order.
+export interface Section {
+  title: string;
+  profiles: StoredProfile[];
+}
+
 export interface EditorProps {
   draft: Draft;
+  /// The group names in use, offered as completions.
+  groups: string[];
   onClose: () => void;
   onSaved: (p: SavedProfile, connect: boolean) => Promise<void>;
 }
@@ -29,6 +37,7 @@ export interface QuickConnectProps {
 const blank = (): Draft => ({
   id: null,
   name: "",
+  group: null,
   host: "127.0.0.1",
   port: 6379,
   socket: null,
@@ -85,6 +94,33 @@ export function createConnectionsModel(props: ConnectionsProps) {
     if (failed !== null) setListError(failed);
   };
 
+  /// Ungrouped connections first, then each group where it first appears.
+  const sections = (): Section[] => {
+    const named = new Map<string, StoredProfile[]>();
+    const plain: StoredProfile[] = [];
+    for (const p of profiles()) {
+      if (p.group === null) plain.push(p);
+      else named.set(p.group, [...(named.get(p.group) ?? []), p]);
+    }
+    const out: Section[] = plain.length > 0 ? [{ title: "Stored connections", profiles: plain }] : [];
+    for (const [title, list] of named) out.push({ title, profiles: list });
+    return out;
+  };
+  const peers = (p: StoredProfile) => profiles().filter((o) => o.group === p.group);
+  const canMove = (p: StoredProfile, up: boolean) => {
+    const list = peers(p);
+    return list.length > 1 && list[up ? 0 : list.length - 1].id !== p.id;
+  };
+
+  /// The rows on screen by connection id, to give the focus back to a row
+  /// that was moved: the reload replaces every row.
+  const rows = new Map<string, HTMLElement>();
+  const move = async (p: StoredProfile, up: boolean, refocus: boolean) => {
+    if (busy() || !canMove(p, up)) return;
+    await change(api.profileMove(p.id, up));
+    if (refocus) queueMicrotask(() => rows.get(p.id)?.focus());
+  };
+
   const connect = async (p: Pick<StoredProfile, "id">) => {
     if (busy()) return;
     setBusy(p.id);
@@ -130,6 +166,19 @@ export function createConnectionsModel(props: ConnectionsProps) {
 
   return {
     profiles,
+    sections,
+    groups: () => [...new Set(profiles().flatMap((p) => (p.group === null ? [] : [p.group])))],
+    canMoveUp: (p: StoredProfile) => canMove(p, true),
+    canMoveDown: (p: StoredProfile) => canMove(p, false),
+    moveUp: (p: StoredProfile) => void move(p, true, false),
+    moveDown: (p: StoredProfile) => void move(p, false, false),
+    rowRef: (p: StoredProfile) => (el: HTMLElement) => rows.set(p.id, el),
+    /// Alt+Up and Alt+Down move the focused connection within its group.
+    onRowKey: (p: StoredProfile, e: KeyboardEvent) => {
+      if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown") || e.target !== e.currentTarget) return;
+      e.preventDefault();
+      void move(p, e.key === "ArrowUp", true);
+    },
     orphans,
     clearOrphan: (o: OrphanIndex) => void clearOrphan(o),
     orphanSize: (o: OrphanIndex) => fmtBytes(o.bytes),
@@ -310,6 +359,8 @@ export function createEditorModel(props: EditorProps) {
     setPassword,
     setForget,
     setName: (name: string) => set({ name }),
+    group: () => d().group ?? "",
+    setGroup: (group: string) => set({ group: group || null }),
     setHost: (host: string) => set({ host }),
     setPort: (port: string) => set({ port: Number(port) }),
     setDb: (db: string) => set({ db: Number(db) }),

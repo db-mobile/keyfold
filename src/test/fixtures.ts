@@ -88,6 +88,7 @@ export const scanProgress = (over: Partial<ScanProgress> = {}): ScanProgress => 
 export const storedProfile = (over: Partial<StoredProfile> = {}): StoredProfile => ({
   id: "11111111-1111-4111-8111-111111111111",
   name: "Cache",
+  group: null,
   host: "cache.internal",
   port: 6379,
   socket: null,

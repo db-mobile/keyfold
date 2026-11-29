@@ -1224,6 +1224,7 @@ pub fn run() {
             profiles::profiles_list,
             profiles::profile_save,
             profiles::profile_delete,
+            profiles::profile_move,
             profiles::profile_clear_index,
             profiles::indexes_orphans,
             profiles::index_orphan_clear,

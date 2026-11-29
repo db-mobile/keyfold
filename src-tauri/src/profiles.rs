@@ -21,6 +21,10 @@ pub struct StoredProfile {
     /// UUID, assigned on first save; index folder and keychain entry.
     pub id: String,
     pub name: String,
+    /// The section of the connection list this one is shown in; `None`
+    /// is the unnamed first section.
+    #[serde(default)]
+    pub group: Option<String>,
     pub host: String,
     pub port: u16,
     /// The path of a Unix socket to connect to instead of `host` and
@@ -328,6 +332,10 @@ impl StoredProfile {
         if self.name.is_empty() {
             return Err("the connection needs a name".into());
         }
+        self.group = self.group.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
+        if self.group.as_ref().is_some_and(|g| g.chars().count() > 60) {
+            return Err("a group name has at most 60 characters".into());
+        }
         self.socket = self.socket.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         if let Some(socket) = &self.socket {
             if !cfg!(unix) {
@@ -548,6 +556,27 @@ impl ProfileStore {
         Ok(true)
     }
 
+    /// Move a profile one place up or down among those of its group,
+    /// which need not be neighbours in the file. `false`: it is the first
+    /// or last of its group already, or not stored.
+    pub fn shift(&self, id: &str, up: bool) -> Result<bool, String> {
+        let _guard = self.lock.lock().map_err(|_| "profile store poisoned")?;
+        let mut all = self.read()?;
+        let Some(at) = all.iter().position(|p| p.id == id) else {
+            return Ok(false);
+        };
+        let same = |i: &usize| all[*i].group == all[at].group;
+        let other = if up {
+            (0..at).rev().find(same)
+        } else {
+            (at + 1..all.len()).find(same)
+        };
+        let Some(other) = other else { return Ok(false) };
+        all.swap(at, other);
+        self.write(all)?;
+        Ok(true)
+    }
+
     pub fn remove(&self, id: &str) -> Result<Option<StoredProfile>, String> {
         let _guard = self.lock.lock().map_err(|_| "profile store poisoned")?;
         let mut all = self.read()?;
@@ -632,6 +661,8 @@ pub async fn profiles_list(app: AppHandle, store: State<'_, Arc<ProfileStore>>) 
 pub struct ProfileInput {
     id: Option<String>,
     name: String,
+    #[serde(default)]
+    group: Option<String>,
     host: String,
     port: u16,
     #[serde(default)]
@@ -693,6 +724,7 @@ pub async fn profile_save(
                 .as_ref()
                 .map_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string(), |e| e.id.clone()),
             name: profile.name,
+            group: profile.group,
             host: profile.host,
             port: profile.port,
             socket: profile.socket,
@@ -887,6 +919,14 @@ pub async fn index_orphan_clear(
         remove_orphan_index(&cache_dir, &stored, &name)
     })
     .await
+}
+
+/// Move a stored connection up or down within its group. Nothing happens
+/// at the end of the group.
+#[tauri::command]
+pub async fn profile_move(store: State<'_, Arc<ProfileStore>>, id: String, up: bool) -> Result<(), String> {
+    let store = Arc::clone(&store);
+    blocking(move || store.shift(&id, up).map(|_| ())).await
 }
 
 /// The editor's fields from a pasted `redis://` or `valkey://` URL.
@@ -1105,6 +1145,7 @@ mod tests {
         StoredProfile {
             id: id.into(),
             name: name.into(),
+            group: None,
             host: "cache.example".into(),
             port: 6380,
             socket: None,
@@ -1340,6 +1381,46 @@ mod tests {
             ..with("/run/valkey.sock")
         };
         assert!(tunnelled.validated().is_err());
+    }
+
+    #[test]
+    fn a_connection_moves_among_those_of_its_group() {
+        let (store, dir) = temp_store("shift");
+        // two groups interleaved in the file, as edits over time leave them
+        for (id, group) in [("a", None), ("x", Some("Shop")), ("b", None), ("y", Some("Shop")), ("c", None)] {
+            store
+                .upsert(StoredProfile {
+                    group: group.map(str::to_string),
+                    ..sample(id, id)
+                })
+                .unwrap();
+        }
+        let order = || store.list().unwrap().iter().map(|p| p.id.clone()).collect::<Vec<_>>().join("");
+        assert!(store.shift("c", true).unwrap());
+        assert_eq!(order(), "axcyb", "past the other group's entry, which stays where it is");
+        assert!(store.shift("x", false).unwrap());
+        assert_eq!(order(), "aycxb");
+        // the ends of a group, and an id that is not stored
+        assert!(!store.shift("a", true).unwrap());
+        assert!(!store.shift("b", false).unwrap());
+        assert!(!store.shift("y", true).unwrap());
+        assert!(!store.shift("nobody", true).unwrap());
+        assert_eq!(order(), "aycxb");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_group_name_is_trimmed_optional_and_short() {
+        let with = |group: &str| StoredProfile {
+            group: Some(group.into()),
+            ..sample("a", "A")
+        };
+        assert_eq!(with("  Shop ").validated().unwrap().group.as_deref(), Some("Shop"));
+        assert_eq!(with("   ").validated().unwrap().group, None);
+        assert!(with(&"g".repeat(61)).validated().is_err());
+        // a file written before groups existed
+        let old: StoredProfile = serde_json::from_str(r#"{"id":"a","name":"A","host":"h","port":6379,"tag":"dev"}"#).unwrap();
+        assert_eq!(old.group, None);
     }
 
     #[test]

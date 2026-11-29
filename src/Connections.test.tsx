@@ -25,6 +25,18 @@ function manager(initial: StoredProfile[] = [], orphans: OrphanIndex[] = []) {
       stored = [...stored.filter((p) => p.id !== saved.id), { ...saved, indexBytes: before?.indexBytes ?? 0 }];
       return Promise.resolve(saved);
     }),
+    profileMove: vi.fn((id: string, up: boolean) => {
+      // as the store does: swap with the nearest connection of the same group
+      const at = stored.findIndex((p) => p.id === id);
+      const same = stored.map((p, i) => (p.group === stored[at].group ? i : -1)).filter((i) => i >= 0);
+      const other = same[same.indexOf(at) + (up ? -1 : 1)];
+      if (other !== undefined) {
+        const next = [...stored];
+        [next[at], next[other]] = [next[other], next[at]];
+        stored = next;
+      }
+      return Promise.resolve();
+    }),
     profileDelete: vi.fn((id: string) => {
       stored = stored.filter((p) => p.id !== id);
       return Promise.resolve();
@@ -76,6 +88,63 @@ describe("an empty manager", () => {
   });
 });
 
+describe("groups and order", () => {
+  const three = () => [
+    storedProfile({ id: "a", name: "Alpha" }),
+    storedProfile({ id: "x", name: "Xenon", group: "Shop" }),
+    storedProfile({ id: "b", name: "Beta" }),
+    storedProfile({ id: "y", name: "Ytterbium", group: "Shop" }),
+  ];
+  const names = (list: HTMLElement) => within(list).getAllByRole("listitem").map((row) => row.getAttribute("aria-label"));
+
+  it("lists each group as a section of its own, ungrouped connections first", async () => {
+    manager(three());
+    const plain = await screen.findByRole("list", { name: "Stored connections" });
+    expect(names(plain)).toEqual(["Alpha", "Beta"]);
+    expect(names(screen.getByRole("list", { name: "Shop" }))).toEqual(["Xenon", "Ytterbium"]);
+  });
+
+  it("moves a connection within its group from the menu", async () => {
+    const { api, user } = manager(three());
+    await screen.findByRole("list", { name: "Shop" });
+    const menu = await openMenu(user, "Alpha");
+    expect(within(menu).getByRole("menuitem", { name: "Move up" })).toBeDisabled();
+    await user.click(within(menu).getByRole("menuitem", { name: "Move down" }));
+    expect(api.profileMove).toHaveBeenCalledExactlyOnceWith("a", false);
+    await waitFor(() => expect(names(screen.getByRole("list", { name: "Stored connections" }))).toEqual(["Beta", "Alpha"]));
+    // the other group did not change, and Alpha is now the last of its own
+    expect(names(screen.getByRole("list", { name: "Shop" }))).toEqual(["Xenon", "Ytterbium"]);
+    expect(within(await openMenu(user, "Alpha")).getByRole("menuitem", { name: "Move down" })).toBeDisabled();
+  });
+
+  it("moves the focused connection with Alt and the arrow keys and keeps it focused", async () => {
+    const { api, user } = manager(three());
+    const shop = await screen.findByRole("list", { name: "Shop" });
+    within(shop).getByRole("listitem", { name: "Ytterbium" }).focus();
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    await waitFor(() => expect(names(screen.getByRole("list", { name: "Shop" }))).toEqual(["Ytterbium", "Xenon"]));
+    await waitFor(() => expect(screen.getByRole("listitem", { name: "Ytterbium" })).toHaveFocus());
+    // at the top of its group nothing more happens, and plain arrows are left alone
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}{ArrowDown}");
+    expect(api.profileMove).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the group from the editor and offers the ones in use", async () => {
+    const { api, user } = manager(three());
+    await screen.findByRole("list", { name: "Shop" });
+    await user.click(within(await openMenu(user, "Beta")).getByRole("menuitem", { name: "Edit…" }));
+    const dialog = await editor();
+    expect(field(dialog, "Group")).toHaveValue("");
+    expect([...dialog.querySelectorAll("datalist option")].map((o) => o.getAttribute("value"))).toEqual(["Shop"]);
+    await user.type(field(dialog, "Group"), "Shop");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
+    expect(api.profileSave.mock.calls[0][0].group).toBe("Shop");
+    await waitFor(() => expect(names(screen.getByRole("list", { name: "Shop" }))).toEqual(["Xenon", "Ytterbium", "Beta"]));
+    expect(names(screen.getByRole("list", { name: "Stored connections" }))).toEqual(["Alpha"]);
+  });
+});
+
 describe("the editor", () => {
   it("saves what was typed and sends no password when none was typed", async () => {
     const { api, user, onConnectProfile } = manager();
@@ -97,6 +166,7 @@ describe("the editor", () => {
     expect(input).toEqual({
       id: null,
       name: "Orders",
+      group: null,
       host: "orders.internal",
       port: 6400,
       socket: null,

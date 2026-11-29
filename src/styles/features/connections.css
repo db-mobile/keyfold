@@ -85,6 +85,11 @@
   max-width: 280px;
 }
 
+/* The group of a connection, beside its name. */
+.form-row > .group-field {
+  width: 200px;
+}
+
 /* A path field: the entry and, beside it, the button for the file dialog. */
 .path-field {
   display: flex;

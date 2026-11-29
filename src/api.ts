@@ -162,6 +162,9 @@ export interface SentinelSettings {
 export interface ProfileInput {
   id: string | null;
   name: string;
+  /// The section of the connection list it is shown in; `null` is the
+  /// unnamed first one.
+  group: string | null;
   host: string;
   port: number;
   /// The path of a Unix socket to connect to instead of host and port.
@@ -645,6 +648,8 @@ export const api = {
   /// The backend stopped waiting for the question with this id.
   onConnectPromptClosed: (handler: (id: number) => void): Promise<UnlistenFn> => listen<number>("connect:prompt-closed", (e) => handler(e.payload)),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),
+  /// One place up or down among the connections of its group.
+  profileMove: (id: string, up: boolean) => invoke<void>("profile_move", { id, up }),
   profileClearIndex: (id: string) => invoke<void>("profile_clear_index", { id }),
   profileFromUrl: (url: string) => invoke<UrlParts>("profile_from_url", { url }),
   connectProfile: (profileId: string) => invoke<Connection>("connect_profile", { profileId }),

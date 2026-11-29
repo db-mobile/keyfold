@@ -52,58 +52,79 @@ export default function Connections(props: ConnectionsProps) {
               </div>
             }
           >
-            <p class="list-group-title">Stored connections</p>
-            <div class="boxed-list">
-              <For each={m.profiles()}>
-                {(p) => (
-                  <div class="row" onDblClick={() => m.connect(p)}>
-                    <div class="row-content">
-                      <span class="title">
-                        <strong>{p.name}</strong>
-                        <span class={`badge env-${p.tag}`}>{p.tag}</span>
-                      </span>
-                      <span class="subtitle monospace">{m.where(p)}</span>
-                    </div>
-                    <div class="suffix">
-                      <span class="caption dim-label numeric" title="Size of this connection's index on disk">
-                        {m.indexLabel(p)}
-                      </span>
-                      <button class="button small" onClick={() => m.connect(p)} disabled={m.locked()}>
-                        {m.connecting(p) ? "Connecting…" : "Connect"}
-                      </button>
-                      <Popover
-                        align="end"
-                        trigger={(ctl) => (
-                          <button
-                            class="button flat image-button small"
-                            classList={{ active: ctl.open() }}
-                            onClick={ctl.toggle}
-                            disabled={m.locked()}
-                            title={`More for ${p.name}`}
-                            aria-label={`More for ${p.name}`}
-                          >
-                            <Icon name="more" />
-                          </button>
-                        )}
+            <For each={m.sections()}>
+              {(section) => (
+                <>
+                <p class="list-group-title">{section.title}</p>
+                <div class="boxed-list" role="list" aria-label={section.title}>
+                  <For each={section.profiles}>
+                    {(p) => (
+                      <div
+                        class="row"
+                        role="listitem"
+                        tabindex="0"
+                        aria-label={p.name}
+                        title="Alt+Up and Alt+Down move it within its group"
+                        ref={m.rowRef(p)}
+                        onKeyDown={(e) => m.onRowKey(p, e)}
+                        onDblClick={() => m.connect(p)}
                       >
-                        {(close) => (
-                          <div role="menu">
-                            <MenuItem onClick={() => (close(), m.edit(p))}>Edit…</MenuItem>
-                            <MenuItem disabled={!p.indexBytes} onClick={() => (close(), m.clearIndex(p))} title="Delete the index on disk; the next connect rescans">
-                              Clear index…
-                            </MenuItem>
-                            <div class="menu-separator" />
-                            <MenuItem danger onClick={() => (close(), m.remove(p))}>
-                              Delete…
-                            </MenuItem>
-                          </div>
-                        )}
-                      </Popover>
-                    </div>
-                  </div>
-                )}
-              </For>
-            </div>
+                        <div class="row-content">
+                          <span class="title">
+                            <strong>{p.name}</strong>
+                            <span class={`badge env-${p.tag}`}>{p.tag}</span>
+                          </span>
+                          <span class="subtitle monospace">{m.where(p)}</span>
+                        </div>
+                        <div class="suffix">
+                          <span class="caption dim-label numeric" title="Size of this connection's index on disk">
+                            {m.indexLabel(p)}
+                          </span>
+                          <button class="button small" onClick={() => m.connect(p)} disabled={m.locked()}>
+                            {m.connecting(p) ? "Connecting…" : "Connect"}
+                          </button>
+                          <Popover
+                            align="end"
+                            trigger={(ctl) => (
+                              <button
+                                class="button flat image-button small"
+                                classList={{ active: ctl.open() }}
+                                onClick={ctl.toggle}
+                                disabled={m.locked()}
+                                title={`More for ${p.name}`}
+                                aria-label={`More for ${p.name}`}
+                              >
+                                <Icon name="more" />
+                              </button>
+                            )}
+                          >
+                            {(close) => (
+                              <div role="menu">
+                                <MenuItem onClick={() => (close(), m.edit(p))}>Edit…</MenuItem>
+                                <MenuItem disabled={!m.canMoveUp(p)} onClick={() => (close(), m.moveUp(p))}>
+                                  Move up
+                                </MenuItem>
+                                <MenuItem disabled={!m.canMoveDown(p)} onClick={() => (close(), m.moveDown(p))}>
+                                  Move down
+                                </MenuItem>
+                                <MenuItem disabled={!p.indexBytes} onClick={() => (close(), m.clearIndex(p))} title="Delete the index on disk; the next connect rescans">
+                                  Clear index…
+                                </MenuItem>
+                                <div class="menu-separator" />
+                                <MenuItem danger onClick={() => (close(), m.remove(p))}>
+                                  Delete…
+                                </MenuItem>
+                              </div>
+                            )}
+                          </Popover>
+                        </div>
+                      </div>
+                    )}
+                  </For>
+                </div>
+                </>
+              )}
+            </For>
           </Show>
           <p class="list-group-title">Connect by URL</p>
           <p class="list-group-description">Opens a connection once. No connection is stored; its index stays on disk until it is cleared.</p>
@@ -134,7 +155,7 @@ export default function Connections(props: ConnectionsProps) {
         </div>
       </div>
       <Show when={m.editing()}>
-        {(d) => <Editor draft={d()} onClose={m.closeEditor} onSaved={m.saved} />}
+        {(d) => <Editor draft={d()} groups={m.groups()} onClose={m.closeEditor} onSaved={m.saved} />}
       </Show>
     </div>
   );
@@ -173,10 +194,19 @@ function Editor(props: EditorProps) {
             Fill
           </button>
         </div>
-        <label class="form-group">
-          <span class="form-label">Name</span>
-          <input class="entry" ref={m.focusLater} value={m.d().name} onInput={(e) => m.setName(e.currentTarget.value)} spellcheck={false} />
-        </label>
+        <div class="form-row">
+          <label class="form-group grow">
+            <span class="form-label">Name</span>
+            <input class="entry" ref={m.focusLater} value={m.d().name} onInput={(e) => m.setName(e.currentTarget.value)} spellcheck={false} />
+          </label>
+          <label class="form-group group-field" title="Connections with the same group are listed together">
+            <span class="form-label">Group</span>
+            <input class="entry" list="connection-groups" value={m.group()} onInput={(e) => m.setGroup(e.currentTarget.value)} placeholder="None" spellcheck={false} />
+            <datalist id="connection-groups">
+              <For each={props.groups}>{(g) => <option value={g} />}</For>
+            </datalist>
+          </label>
+        </div>
         <div class="form-row">
           <label class="form-group">
             <span class="form-label">Connect over</span>
