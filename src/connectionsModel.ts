@@ -53,7 +53,7 @@ const blank = (): Draft => ({
 /// keyboard-interactive login have nothing to store.
 const keepsSecret = (ssh: SshSettings) => ssh.auth === "key" || ssh.auth === "password";
 const blankSentinel = (): SentinelSettings => ({ master: "", nodes: [], username: null });
-const blankSsh = (): SshSettings => ({ host: "", port: 22, user: "", auth: "agent", keyPath: null, certPath: null });
+const blankSsh = (): SshSettings => ({ host: "", port: null, user: "", auth: "agent", keyPath: null, certPath: null, useConfig: true, jump: null });
 
 export function createConnectionsModel(props: ConnectionsProps) {
   const [profiles, setProfiles] = createSignal<StoredProfile[]>([]);
@@ -273,7 +273,15 @@ export function createEditorModel(props: EditorProps) {
     forgetSsh,
     setSshOn: (on: boolean) => set({ ssh: on ? sshDraft : null }),
     setSshHost: (host: string) => setSsh({ host }),
-    setSshPort: (port: string) => setSsh({ port: Number(port) }),
+    setSshPort: (port: string) => setSsh({ port: port.trim() === "" ? null : Number(port) }),
+    setSshCertPath: (certPath: string) => setSsh({ certPath: certPath || null }),
+    setSshJump: (jump: string) => setSsh({ jump: jump || null }),
+    setSshUseConfig: (useConfig: boolean) => setSsh({ useConfig }),
+    // what the configuration file can fill in is said in the empty field
+    sshPortHint: () => ((d().ssh ?? sshDraft).useConfig ? "Config, 22" : "22"),
+    sshUserHint: () => ((d().ssh ?? sshDraft).useConfig ? "From the configuration, or yours" : ""),
+    sshHostHint: () => ((d().ssh ?? sshDraft).useConfig ? "bastion.example or an alias" : "bastion.example"),
+    sshJumpHint: () => ((d().ssh ?? sshDraft).useConfig ? "From the configuration" : "user@host:port, …"),
     setSshUser: (user: string) => setSsh({ user }),
     setSshAuth: (auth: string) => setSsh({ auth: auth as SshSettings["auth"] }),
     setSshKeyPath: (keyPath: string) => setSsh({ keyPath: keyPath || null }),

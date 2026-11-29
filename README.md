@@ -81,7 +81,7 @@ Most key browsers load pages of `SCAN` results into the window and stop being us
 - **Sentinel.** Name the sentinels and the primary; Keyfold asks them where it is and follows a failover.
 - **Unix sockets** for a server on the same machine (`unix:///run/valkey/valkey.sock`).
 - **TLS** with the system's trust store or your own CA file, and a client certificate for servers that ask for one.
-- **SSH tunnels.** A stored connection can go through a bastion host, with the SSH agent, a key file (and its certificate), a password or the server's own questions (one-time codes). A passphrase or password you do not want stored is asked for when you connect. Cluster nodes and replicas are reached through the same tunnel, and the bastion's host key is shown before it is trusted.
+- **SSH tunnels.** A stored connection can go through a bastion host, with the SSH agent, a key file (and its certificate), a password or the server's own questions (one-time codes). A passphrase or password you do not want stored is asked for when you connect. Aliases and `ProxyJump` chains from `~/.ssh/config` work as they do in `ssh`. Cluster nodes and replicas are reached through the same tunnel, and the bastion's host key is shown before it is trusted.
 
 ### Look and feel
 
@@ -195,7 +195,7 @@ Keyfold detects capabilities by probing the server rather than by version number
 - [ ] Fold rules and renamed levels saved per connection
 - [ ] Folded search results (`user:*:cart` as one row with a count)
 - [ ] `MONITOR`, pub/sub and transactions in the console
-- [ ] SSH tunnels through `ProxyJump` chains and `~/.ssh/config`
+- [x] SSH tunnels through `ProxyJump` chains and `~/.ssh/config`
 - [x] Sentinel discovery
 
 ## Contributing

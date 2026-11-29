@@ -592,3 +592,72 @@ async fn a_jump_host_leads_to_the_bastion() {
     let e = Tunnel::open(config).await.expect_err("refused").to_string();
     assert!(e.contains("inner-ssh") && e.contains("was not accepted"), "{e}");
 }
+
+/// An alias of an SSH configuration file names everything: the real host,
+/// the port, the user, the key and the host to jump through. The file is
+/// one written for this test; the user's own is not read.
+#[tokio::test]
+async fn an_alias_of_the_ssh_configuration_is_enough() {
+    use keyfold_core::ssh_config::{Local, Spec, resolve};
+    let Some(b) = bastion().await else { return };
+    let Some(hop) = std::env::var("KEYFOLD_TEST_SSH_HOP").ok().filter(|v| !v.is_empty()) else {
+        testing::skip("KEYFOLD_TEST_SSH_HOP is not set");
+        return;
+    };
+    let first = b.config(b.key_auth());
+    let far = SshConfig::parse(&hop, SshAuth::Agent).unwrap();
+    let ssh = b.dir.path().join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    std::fs::write(
+        ssh.join("config"),
+        format!(
+            "Host kf-far\n  HostName {}\n  Port {}\n  ProxyJump kf-near\n\nHost kf-*\n  User {}\n  IdentityFile {}\n\nHost kf-near\n  HostName {}\n  Port {}\n",
+            far.host,
+            far.port,
+            first.user,
+            b.key.display(),
+            first.host,
+            first.port
+        ),
+    )
+    .unwrap();
+    let local = Local {
+        file: Some(ssh.join("config")),
+        home: b.dir.path().to_path_buf(),
+        user: "nobody-here".into(),
+    };
+
+    // the near host alone, then the far one through it
+    for (alias, hops) in [("kf-near", 0), ("kf-far", 1)] {
+        let mut config = resolve(&Spec::parse(alias, SshAuth::Agent).unwrap(), &local).unwrap();
+        config.known_hosts = Some(b.known_hosts());
+        assert_eq!(config.jumps.len(), hops, "{config:?}");
+        assert_eq!(config.user, first.user);
+        let tunnel = b
+            .open_trusting(config.clone(), None)
+            .await
+            .unwrap_or_else(|e| panic!("{alias}: {e}"));
+        let mut profile = Profile::from_url(&b.url).unwrap();
+        profile.ssh = Some(config);
+        let mut conn = ConnectionManager::new(profile).with_tunnel(tunnel).connect().await.unwrap();
+        assert!(matches!(conn.raw(&commands::dbsize()).await.unwrap(), Value::Int(_)));
+    }
+
+    // no key the server takes and no one to ask: the login is refused, not hung
+    std::fs::write(
+        ssh.join("config"),
+        format!(
+            "Host kf-near\n  HostName {}\n  Port {}\n  User {}\n",
+            first.host, first.port, first.user
+        ),
+    )
+    .unwrap();
+    let mut config = resolve(&Spec::parse("kf-near", SshAuth::Agent).unwrap(), &local).unwrap();
+    config.known_hosts = Some(b.known_hosts());
+    let e = b.open_trusting(config.clone(), None).await.expect_err("no key").to_string();
+    assert!(e.contains("was not accepted"), "{e}");
+    // with someone to ask, the password is the last resort
+    let user = Script::of(&[Some(&[b.password.as_str()])]);
+    b.open_trusting(config, Some(user.clone())).await.unwrap();
+    assert_eq!(user.asked().len(), 1, "{:?}", user.asked());
+}

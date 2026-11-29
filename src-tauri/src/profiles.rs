@@ -173,8 +173,11 @@ fn expand_home(path: &str) -> PathBuf {
 #[serde(rename_all = "camelCase")]
 pub struct StoredSsh {
     pub host: String,
-    #[serde(default = "default_ssh_port")]
-    pub port: u16,
+    /// `None`: 22, or what `~/.ssh/config` says with `use_config`.
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// May be empty with `use_config`: the file's user, else the local one.
+    #[serde(default)]
     pub user: String,
     /// `agent`, `key`, `password` or `interactive` (keyboard-interactive:
     /// the server asks, the user answers at every login)
@@ -186,10 +189,16 @@ pub struct StoredSsh {
     /// `<key>-cert.pub` beside the key is used when it exists.
     #[serde(default)]
     pub cert_path: Option<String>,
-}
-
-fn default_ssh_port() -> u16 {
-    22
+    /// Read `~/.ssh/config`: `host` may be an alias there, and the file
+    /// supplies what the connection leaves out (the real host name, user,
+    /// port, identity files, jump hosts). Off for connections stored
+    /// before the setting existed, so nothing changes under them.
+    #[serde(default)]
+    pub use_config: bool,
+    /// Hosts to go through first, as `ssh -J` takes them:
+    /// `[user@]host[:port]`, comma separated.
+    #[serde(default)]
+    pub jump: Option<String>,
 }
 
 impl StoredSsh {
@@ -200,12 +209,21 @@ impl StoredSsh {
         if self.host.is_empty() || self.host.contains(char::is_whitespace) || self.host.contains('/') {
             return Err(format!("not an SSH host name: {:?}", self.host));
         }
-        if self.user.is_empty() {
+        self.jump = self.jump.map(|j| j.trim().to_string()).filter(|j| !j.is_empty());
+        // without the configuration file the connection is all there is
+        if self.user.is_empty() && !self.use_config {
             return Err("the SSH tunnel needs a user name".into());
         }
-        if self.port == 0 {
+        if self.port == Some(0) {
             return Err("the SSH port must be between 1 and 65535".into());
         }
+        // what a connect would refuse is refused now; the file is not read for it
+        let me = keyfold_core::ssh_config::Local {
+            file: None,
+            home: PathBuf::new(),
+            user: "user".into(),
+        };
+        keyfold_core::ssh_config::resolve(&self.spec(keyfold_core::tunnel::SshAuth::Agent), &me).map_err(|e| e.to_string())?;
         self.cert_path = self.cert_path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
         match self.auth.as_str() {
             "agent" | "password" | "interactive" => {
@@ -227,6 +245,17 @@ impl StoredSsh {
     /// is asked for at login.
     fn keeps_secret(&self) -> bool {
         matches!(self.auth.as_str(), "key" | "password")
+    }
+
+    /// What the connection says about its tunnel, for the resolver.
+    fn spec(&self, auth: keyfold_core::tunnel::SshAuth) -> keyfold_core::ssh_config::Spec {
+        keyfold_core::ssh_config::Spec {
+            host: self.host.clone(),
+            port: self.port,
+            user: Some(self.user.clone()).filter(|u| !u.is_empty()),
+            auth,
+            jump: self.jump.clone(),
+        }
     }
 
     /// `~/` in a key path is the user's home directory.
@@ -361,14 +390,12 @@ impl StoredProfile {
         ssh_secret: Option<String>,
         known_hosts: Option<PathBuf>,
     ) -> Result<Profile, String> {
-        use keyfold_core::tunnel::{SshAuth, SshConfig};
+        use keyfold_core::ssh_config::{Local, resolve};
+        use keyfold_core::tunnel::SshAuth;
         let ssh = match &self.ssh {
             None => None,
-            Some(s) => Some(SshConfig {
-                host: s.host.clone(),
-                port: s.port,
-                user: s.user.clone(),
-                auth: match s.auth.as_str() {
+            Some(s) => {
+                let auth = match s.auth.as_str() {
                     "agent" => SshAuth::Agent,
                     "key" => SshAuth::KeyFile {
                         path: s.key_file().ok_or("the SSH tunnel has no key file")?,
@@ -379,10 +406,12 @@ impl StoredProfile {
                     "password" => SshAuth::Password(ssh_secret),
                     "interactive" => SshAuth::Interactive,
                     other => return Err(format!("unknown SSH login method {other:?}")),
-                },
-                known_hosts,
-                jumps: Vec::new(),
-            }),
+                };
+                // the file is read now, at connect, so an edit of it counts
+                let mut config = resolve(&s.spec(auth), &Local::of_this_user(s.use_config)).map_err(|e| e.to_string())?;
+                config.known_hosts = known_hosts;
+                Some(config)
+            }
         };
         let socket = self.socket.as_deref().map(expand_home);
         let sentinel = match &self.sentinel {
@@ -1058,8 +1087,10 @@ mod tests {
         use keyfold_core::tunnel::SshAuth;
         let ssh = |auth: &str, key: Option<&str>| StoredSsh {
             host: " bastion.example ".into(),
-            port: 2222,
+            port: Some(2222),
             user: " ops ".into(),
+            use_config: false,
+            jump: None,
             auth: auth.into(),
             key_path: key.map(str::to_string),
             cert_path: Some(" /keys/id-cert.pub ".into()),
@@ -1069,7 +1100,7 @@ mod tests {
         p.ssh_secret_saved = true;
         let v = p.clone().validated().unwrap();
         let s = v.ssh.clone().unwrap();
-        assert_eq!((s.host.as_str(), s.user.as_str(), s.port), ("bastion.example", "ops", 2222));
+        assert_eq!((s.host.as_str(), s.user.as_str(), s.port), ("bastion.example", "ops", Some(2222)));
         // what is written to disk names the key file and never a secret
         let json = serde_json::to_string(&v).unwrap();
         assert!(json.contains("id_ed25519") && json.contains("\"sshSecretSaved\":true"), "{json}");
@@ -1127,7 +1158,11 @@ mod tests {
                 ..ssh("agent", None)
             },
             StoredSsh {
-                port: 0,
+                port: Some(0),
+                ..ssh("agent", None)
+            },
+            StoredSsh {
+                jump: Some("first,@second".into()),
                 ..ssh("agent", None)
             },
             StoredSsh {
@@ -1231,15 +1266,51 @@ mod tests {
         let tunnelled = StoredProfile {
             ssh: Some(StoredSsh {
                 host: "b".into(),
-                port: 22,
+                port: None,
                 user: "u".into(),
                 auth: "agent".into(),
                 key_path: None,
                 cert_path: None,
+                use_config: false,
+                jump: None,
             }),
             ..with("/run/valkey.sock")
         };
         assert!(tunnelled.validated().is_err());
+    }
+
+    #[test]
+    fn jump_hosts_and_the_ssh_configuration_are_optional_extras() {
+        // a connection stored before the fields existed: a port, a user, no file
+        let old: StoredSsh = serde_json::from_str(r#"{"host":"bastion","port":2200,"user":"ops","auth":"agent"}"#).unwrap();
+        assert_eq!((old.port, old.use_config, old.jump.clone()), (Some(2200), false, None));
+        let mut p = sample("a", "A");
+        p.ssh = Some(StoredSsh {
+            jump: Some(" first, admin@second:2222 ".into()),
+            ..old.clone()
+        });
+        let v = p.clone().validated().unwrap();
+        assert_eq!(v.ssh.as_ref().unwrap().jump.as_deref(), Some("first, admin@second:2222"));
+        let config = v.to_profile_with(None, None, None).unwrap().ssh.unwrap();
+        assert_eq!((config.host.as_str(), config.port, config.user.as_str()), ("bastion", 2200, "ops"));
+        let jumps: Vec<String> = config.jumps.iter().map(|h| format!("{}:{}", h.host, h.port)).collect();
+        assert_eq!(jumps, ["first:22", "second:2222"]);
+        assert_eq!(config.jumps[1].user, "admin");
+
+        // only the file may leave the user open
+        let nameless = StoredSsh {
+            user: " ".into(),
+            port: None,
+            ..old
+        };
+        p.ssh = Some(nameless.clone());
+        assert!(p.clone().validated().is_err());
+        p.ssh = Some(StoredSsh {
+            use_config: true,
+            ..nameless
+        });
+        let v = p.validated().unwrap();
+        assert_eq!((v.ssh.as_ref().unwrap().user.as_str(), v.ssh.as_ref().unwrap().port), ("", None));
     }
 
     #[test]

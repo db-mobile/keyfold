@@ -287,7 +287,44 @@ describe("the editor", () => {
     await user.type(field(dialog, "SSH user"), "ops");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
-    expect(api.profileSave.mock.calls[0][0].ssh).toEqual({ host: "bastion.example", port: 22, user: "ops", auth: "agent", keyPath: null, certPath: null });
+    expect(api.profileSave.mock.calls[0][0].ssh).toEqual({ host: "bastion.example", port: null, user: "ops", auth: "agent", keyPath: null, certPath: null, useConfig: true, jump: null });
+  });
+
+  it("takes an alias, jump hosts and a certificate for the tunnel", async () => {
+    const { api, user } = manager();
+    await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
+    const dialog = await editor();
+    await user.click(within(dialog).getByRole("switch", { name: /^SSH tunnel/ }));
+    await user.type(field(dialog, "Name"), "Prod");
+    await user.type(field(dialog, "SSH host"), "prod-bastion");
+    await user.type(field(dialog, "SSH port"), "2222");
+    await user.clear(field(dialog, "SSH port"));
+    await user.type(field(dialog, "Jump hosts"), "ops@gate, inner-gate:2200");
+    expect(field(dialog, "Certificate")).toBeDisabled();
+    await user.selectOptions(field(dialog, "Log in with"), "key");
+    await user.type(field(dialog, "Key file"), "~/.ssh/id_ed25519");
+    await user.type(field(dialog, "Certificate"), "~/.ssh/prod-cert.pub");
+    // no user: the configuration file is asked, so that is allowed
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
+    expect(api.profileSave.mock.calls[0][0].ssh).toEqual({
+      host: "prod-bastion",
+      port: null,
+      user: "",
+      auth: "key",
+      keyPath: "~/.ssh/id_ed25519",
+      certPath: "~/.ssh/prod-cert.pub",
+      useConfig: true,
+      jump: "ops@gate, inner-gate:2200",
+    });
+
+    await user.click(within(await openMenu(user, "Prod")).getByRole("menuitem", { name: "Edit…" }));
+    const again = await editor();
+    await user.click(within(again).getByRole("checkbox", { name: /^Read ~\/\.ssh\/config/ }));
+    await user.selectOptions(field(again, "Log in with"), "interactive");
+    await user.click(within(again).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(2));
+    expect(api.profileSave.mock.calls[1][0].ssh).toMatchObject({ useConfig: false, auth: "interactive" });
   });
 });
 

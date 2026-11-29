@@ -32,6 +32,7 @@ pub mod scan;
 pub mod search;
 pub mod segment;
 pub mod sentinel;
+pub mod ssh_config;
 pub mod sysinfo;
 pub mod tunnel;
 pub mod value;

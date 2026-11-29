@@ -94,8 +94,11 @@ export interface Connection {
 /// The SSH bastion a stored connection is reached through (CONCEPT 8).
 /// Its password or key passphrase is never part of it.
 export interface SshSettings {
+  /// A host name, or with `useConfig` an alias of `~/.ssh/config`.
   host: string;
-  port: number;
+  /// `null`: 22, or what the configuration file says.
+  port: number | null;
+  /// May be empty with `useConfig`.
   user: string;
   /// The running SSH agent, a private key file, a password, or
   /// keyboard-interactive (the server asks at every login).
@@ -104,6 +107,10 @@ export interface SshSettings {
   /// A certificate to present with the key; `<key>-cert.pub` is found on
   /// its own.
   certPath: string | null;
+  /// Read `~/.ssh/config` for what the connection leaves out.
+  useConfig: boolean;
+  /// Hosts to go through first, as `ssh -J` takes them.
+  jump: string | null;
 }
 
 /// A question the backend asks while it connects, to be answered with

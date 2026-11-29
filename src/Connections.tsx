@@ -315,15 +315,15 @@ function Editor(props: EditorProps) {
           <div class="form-row">
             <label class="form-group grow">
               <span class="form-label">SSH host</span>
-              <input class="entry" value={m.ssh().host} onInput={(e) => m.setSshHost(e.currentTarget.value)} placeholder="bastion.example" spellcheck={false} />
+              <input class="entry" value={m.ssh().host} onInput={(e) => m.setSshHost(e.currentTarget.value)} placeholder={m.sshHostHint()} spellcheck={false} />
             </label>
             <label class="form-group narrow">
               <span class="form-label">SSH port</span>
-              <input class="entry" type="number" min="1" max="65535" value={m.ssh().port} onInput={(e) => m.setSshPort(e.currentTarget.value)} />
+              <input class="entry" type="number" min="1" max="65535" value={m.ssh().port ?? ""} onInput={(e) => m.setSshPort(e.currentTarget.value)} placeholder={m.sshPortHint()} />
             </label>
             <label class="form-group grow">
               <span class="form-label">SSH user</span>
-              <input class="entry" value={m.ssh().user} onInput={(e) => m.setSshUser(e.currentTarget.value)} spellcheck={false} />
+              <input class="entry" value={m.ssh().user} onInput={(e) => m.setSshUser(e.currentTarget.value)} placeholder={m.sshUserHint()} spellcheck={false} />
             </label>
           </div>
           <div class="form-row">
@@ -345,6 +345,19 @@ function Editor(props: EditorProps) {
               <input class="entry" type="password" value={m.sshSecret()} onInput={(e) => m.setSshSecret(e.currentTarget.value)} placeholder={m.sshSecretHint()} disabled={!m.sshNeedsSecret()} autocomplete="off" />
             </label>
           </div>
+          <div class="form-row">
+            <label class="form-group grow" title="Hosts to log in to first, in order, to reach the SSH host">
+              <span class="form-label">Jump hosts</span>
+              <input class="entry monospace" value={m.ssh().jump ?? ""} onInput={(e) => m.setSshJump(e.currentTarget.value)} placeholder={m.sshJumpHint()} spellcheck={false} />
+            </label>
+            <label class="form-group grow" classList={{ disabled: !m.sshUsesKey() }} title="Presented with the key. A file named like the key with -cert.pub is found without being named here">
+              <span class="form-label">Certificate</span>
+              <input class="entry monospace" value={m.ssh().certPath ?? ""} onInput={(e) => m.setSshCertPath(e.currentTarget.value)} placeholder="<key file>-cert.pub" disabled={!m.sshUsesKey()} spellcheck={false} />
+            </label>
+          </div>
+          <label class="check-row" title="The SSH host may then be an alias. A field filled in here wins over the file">
+            <input type="checkbox" class="check" checked={m.ssh().useConfig} onChange={(e) => m.setSshUseConfig(e.currentTarget.checked)} /> Read ~/.ssh/config for host names, users, ports, keys and jump hosts
+          </label>
           <Show when={m.canForgetSsh()}>
             <label class="check-row">
               <input type="checkbox" class="check" checked={m.forgetSsh()} onChange={(e) => m.setForgetSsh(e.currentTarget.checked)} /> Remove the stored SSH secret from the keychain

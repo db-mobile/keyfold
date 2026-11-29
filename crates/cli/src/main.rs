@@ -35,12 +35,21 @@ struct Target {
 /// by way of sentinels.
 #[derive(Args, Clone, Default)]
 struct Reach {
-    /// Reach the server through an SSH bastion: user@host[:port]. The
+    /// Reach the server through an SSH bastion: [user@]host[:port], where
+    /// host may be an alias of ~/.ssh/config, which then supplies what is
+    /// left out (HostName, User, Port, IdentityFile, ProxyJump). The
     /// password or key passphrase is read from KEYFOLD_SSH_PASSWORD, or
     /// asked for on a terminal; with neither --ssh-key nor --ssh-auth the
-    /// SSH agent is asked
+    /// login goes as ssh's would: agent, identity files, then asking
     #[arg(long)]
     ssh: Option<String>,
+    /// Hosts to go through before the bastion, as ssh -J takes them:
+    /// [user@]host[:port], comma separated
+    #[arg(long, requires = "ssh", value_name = "HOSTS")]
+    ssh_jump: Option<String>,
+    /// Do not read ~/.ssh/config for --ssh and --ssh-jump
+    #[arg(long, requires = "ssh")]
+    ssh_no_config: bool,
     /// Private key file for --ssh
     #[arg(long, requires = "ssh")]
     ssh_key: Option<PathBuf>,
@@ -173,6 +182,7 @@ impl Target {
             });
         }
         if let Some(bastion) = &reach.ssh {
+            use keyfold_core::ssh_config::{Local, Spec, resolve};
             use keyfold_core::tunnel::{SshAuth, SshConfig, Tunnel, trust_host_key};
             let secret = std::env::var("KEYFOLD_SSH_PASSWORD").ok().filter(|s| !s.is_empty());
             let auth = match (&reach.ssh_key, reach.ssh_auth.as_deref(), secret) {
@@ -189,7 +199,9 @@ impl Target {
                 (None, None, Some(password)) => SshAuth::Password(Some(password)),
                 (None, None, None) => SshAuth::Agent,
             };
-            let mut config = SshConfig::parse(bastion, auth)?;
+            let mut spec = Spec::parse(bastion, auth)?;
+            spec.jump = reach.ssh_jump.clone();
+            let mut config = resolve(&spec, &Local::of_this_user(!reach.ssh_no_config))?;
             let known_hosts = cli_known_hosts();
             config.known_hosts = Some(known_hosts.clone());
             // log in now: an unknown host key is a question for the user, not
@@ -201,17 +213,19 @@ impl Target {
                 }
                 tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(tunnel.ensure())).map(|()| tunnel)
             };
-            let tunnel = match open(config.clone()) {
-                Ok(tunnel) => tunnel,
-                Err(keyfold_core::Error::HostKey(key)) if reach.ssh_trust && !key.changed => {
-                    eprintln!("trusting the host key of {}:{}: {}", key.host, key.port, key.fingerprint);
-                    trust_host_key(&known_hosts, &key)?;
-                    open(config.clone())?
+            // every hop of a jump chain may show a key that is not known yet
+            let tunnel = loop {
+                match open(config.clone()) {
+                    Ok(tunnel) => break tunnel,
+                    Err(keyfold_core::Error::HostKey(key)) if reach.ssh_trust && !key.changed => {
+                        eprintln!("trusting the host key of {}:{}: {}", key.host, key.port, key.fingerprint);
+                        trust_host_key(&known_hosts, &key)?;
+                    }
+                    Err(keyfold_core::Error::HostKey(key)) if !key.changed => {
+                        bail!("{} Pass --ssh-trust to accept it.", keyfold_core::Error::HostKey(key))
+                    }
+                    Err(e) => return Err(e.into()),
                 }
-                Err(keyfold_core::Error::HostKey(key)) if !key.changed => {
-                    bail!("{} Pass --ssh-trust to accept it.", keyfold_core::Error::HostKey(key))
-                }
-                Err(e) => return Err(e.into()),
             };
             let _ = TUNNEL.set(tunnel);
             p.ssh = Some(config);

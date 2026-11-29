@@ -55,6 +55,14 @@ pub enum SshAuth {
     /// Keyboard-interactive: the server asks, the user answers, for as
     /// many rounds as the server wants (one-time codes, a PAM password).
     Interactive,
+    /// What `ssh` does when nothing is said: the agent's keys, then these
+    /// identity files, then, with someone to ask, keyboard-interactive and
+    /// a password. For hosts that come from `~/.ssh/config` and for jump
+    /// hosts, which have no login of their own in a connection.
+    Default {
+        identities: Vec<PathBuf>,
+        certificate: Option<PathBuf>,
+    },
 }
 
 /// One SSH server to log in to.
@@ -100,6 +108,7 @@ impl std::fmt::Debug for SshAuth {
             }
             SshAuth::Password(_) => write!(f, "password"),
             SshAuth::Interactive => write!(f, "keyboard-interactive"),
+            SshAuth::Default { identities, .. } => write!(f, "agent, {} key file(s), then asking", identities.len()),
         }
     }
 }
@@ -421,89 +430,142 @@ impl Tunnel {
         match &hop.auth {
             SshAuth::Agent => agent_login(session, &hop.user, at).await,
             SshAuth::Password(Some(password)) => Ok(session.authenticate_password(&hop.user, password).await.map_err(failed)?.success()),
-            SshAuth::Password(None) => {
-                let slot = format!("password:{at}");
-                let mut password = self.remembered(&slot);
-                for attempt in 0..TRIES {
-                    let typed = match password.take() {
-                        Some(p) => p,
-                        None => {
-                            let again = if attempt > 0 { "That password was not accepted." } else { "" };
-                            let question = Question::secret(format!("Password for {at}"), again, "Password");
-                            self.ask(question, at).await?.remove(0)
-                        }
-                    };
-                    if session.authenticate_password(&hop.user, &typed).await.map_err(failed)?.success() {
-                        self.remember(slot, &typed);
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
+            SshAuth::Password(None) => self.password_login(session, hop, at).await,
             SshAuth::KeyFile {
                 path,
                 passphrase,
                 certificate,
             } => {
-                let key = Arc::new(self.load_key(path, passphrase.as_deref(), at).await?);
-                // OpenSSH presents `<key>-cert.pub` when it lies beside the key
-                let beside = PathBuf::from(format!("{}-cert.pub", path.display()));
-                let certificate = certificate.clone().or_else(|| beside.exists().then_some(beside));
-                if let Some(file) = certificate {
-                    let cert =
-                        keys::load_openssh_certificate(&file).map_err(|e| tunnel_err(&format!("the certificate {}", file.display()), e))?;
-                    return Ok(session
-                        .authenticate_openssh_cert(&hop.user, key, cert)
-                        .await
-                        .map_err(failed)?
-                        .success());
-                }
-                let hash = session.best_supported_rsa_hash().await.map_err(failed)?.flatten();
-                Ok(session
-                    .authenticate_publickey(&hop.user, PrivateKeyWithHashAlg::new(key, hash))
-                    .await
-                    .map_err(failed)?
-                    .success())
+                let key = self.load_key(path, passphrase.as_deref(), at).await?;
+                self.key_login(session, hop, at, key, path, certificate.as_ref()).await
             }
-            SshAuth::Interactive => {
-                use client::KeyboardInteractiveAuthResponse as Reply;
-                let mut reply = session
-                    .authenticate_keyboard_interactive_start(&hop.user, None)
-                    .await
-                    .map_err(failed)?;
-                // a server that never stops asking is not one to wait for
-                for _ in 0..16 {
-                    let (name, instructions, prompts) = match reply {
-                        Reply::Success => return Ok(true),
-                        Reply::Failure { .. } => return Ok(false),
-                        Reply::InfoRequest {
-                            name,
-                            instructions,
-                            prompts,
-                        } => (name, instructions, prompts),
-                    };
-                    // a round without prompts only wants to be acknowledged
-                    let answers = if prompts.is_empty() {
-                        Vec::new()
-                    } else {
-                        let question = Question {
-                            title: if name.trim().is_empty() { format!("Log in to {at}") } else { name },
-                            instructions,
-                            fields: prompts
-                                .into_iter()
-                                .map(|p| Field {
-                                    label: p.prompt.trim().trim_end_matches(':').to_string(),
-                                    echo: p.echo,
-                                })
-                                .collect(),
-                        };
-                        self.ask(question, at).await?
-                    };
-                    reply = session.authenticate_keyboard_interactive_respond(answers).await.map_err(failed)?;
+            SshAuth::Interactive => self.interactive_login(session, hop, at).await,
+            SshAuth::Default { identities, certificate } => {
+                // no agent, or one without a key the server takes, is not an error here
+                match agent_login(session, &hop.user, at).await {
+                    Ok(true) => return Ok(true),
+                    Ok(false) => {}
+                    Err(e) => tracing::debug!("{at}: {e}"),
                 }
-                Ok(false)
+                let can_ask = self.prompter.lock().is_ok_and(|p| p.is_some());
+                for path in identities {
+                    // a key that cannot be opened (no one to ask for its
+                    // passphrase, or the user declined) is passed over
+                    let key = match self.load_key(path, None, at).await {
+                        Ok(key) => key,
+                        Err(e) => {
+                            tracing::debug!("{at}: {e}");
+                            continue;
+                        }
+                    };
+                    if self.key_login(session, hop, at, key, path, certificate.as_ref()).await? {
+                        return Ok(true);
+                    }
+                }
+                if !can_ask {
+                    return Ok(false);
+                }
+                if self.interactive_login(session, hop, at).await? {
+                    return Ok(true);
+                }
+                self.password_login(session, hop, at).await
             }
         }
+    }
+
+    /// A password that is asked for, with a second and third chance.
+    async fn password_login(&self, session: &mut Handle<Verifier>, hop: &SshHop, at: &str) -> Result<bool> {
+        let failed = |e: russh::Error| tunnel_err(&format!("SSH login as {at}"), e);
+        let slot = format!("password:{at}");
+        let mut password = self.remembered(&slot);
+        for attempt in 0..TRIES {
+            let typed = match password.take() {
+                Some(p) => p,
+                None => {
+                    let again = if attempt > 0 { "That password was not accepted." } else { "" };
+                    let question = Question::secret(format!("Password for {at}"), again, "Password");
+                    self.ask(question, at).await?.remove(0)
+                }
+            };
+            if session.authenticate_password(&hop.user, &typed).await.map_err(failed)?.success() {
+                self.remember(slot, &typed);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Log in with a key, and with its certificate when one is named or
+    /// lies beside the key as `<key>-cert.pub`, where OpenSSH looks too.
+    async fn key_login(
+        &self,
+        session: &mut Handle<Verifier>,
+        hop: &SshHop,
+        at: &str,
+        key: keys::PrivateKey,
+        path: &Path,
+        certificate: Option<&PathBuf>,
+    ) -> Result<bool> {
+        let failed = |e: russh::Error| tunnel_err(&format!("SSH login as {at}"), e);
+        let key = Arc::new(key);
+        let beside = PathBuf::from(format!("{}-cert.pub", path.display()));
+        let certificate = certificate.cloned().or_else(|| beside.exists().then_some(beside));
+        if let Some(file) = certificate {
+            let cert = keys::load_openssh_certificate(&file).map_err(|e| tunnel_err(&format!("the certificate {}", file.display()), e))?;
+            return Ok(session
+                .authenticate_openssh_cert(&hop.user, key, cert)
+                .await
+                .map_err(failed)?
+                .success());
+        }
+        let hash = session.best_supported_rsa_hash().await.map_err(failed)?.flatten();
+        Ok(session
+            .authenticate_publickey(&hop.user, PrivateKeyWithHashAlg::new(key, hash))
+            .await
+            .map_err(failed)?
+            .success())
+    }
+
+    /// Keyboard-interactive: every round of the server's questions goes to
+    /// the prompter as it was asked.
+    async fn interactive_login(&self, session: &mut Handle<Verifier>, hop: &SshHop, at: &str) -> Result<bool> {
+        use client::KeyboardInteractiveAuthResponse as Reply;
+        let failed = |e: russh::Error| tunnel_err(&format!("SSH login as {at}"), e);
+        let mut reply = session
+            .authenticate_keyboard_interactive_start(&hop.user, None)
+            .await
+            .map_err(failed)?;
+        // a server that never stops asking is not one to wait for
+        for _ in 0..16 {
+            let (name, instructions, prompts) = match reply {
+                Reply::Success => return Ok(true),
+                Reply::Failure { .. } => return Ok(false),
+                Reply::InfoRequest {
+                    name,
+                    instructions,
+                    prompts,
+                } => (name, instructions, prompts),
+            };
+            // a round without prompts only wants to be acknowledged
+            let answers = if prompts.is_empty() {
+                Vec::new()
+            } else {
+                let question = Question {
+                    title: if name.trim().is_empty() { format!("Log in to {at}") } else { name },
+                    instructions,
+                    fields: prompts
+                        .into_iter()
+                        .map(|p| Field {
+                            label: p.prompt.trim().trim_end_matches(':').to_string(),
+                            echo: p.echo,
+                        })
+                        .collect(),
+                };
+                self.ask(question, at).await?
+            };
+            reply = session.authenticate_keyboard_interactive_respond(answers).await.map_err(failed)?;
+        }
+        Ok(false)
     }
 
     /// Read a private key. One that is encrypted and has no stored

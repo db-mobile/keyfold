@@ -414,6 +414,27 @@ with the host key and keeps it for the connection manager. `delete` and
 `search --verify` take the same `--ssh`, `--tls-*` and `--sentinel`
 options as the commands with a URL argument.
 
+`crates/core/src/ssh_config.rs` reads `~/.ssh/config` for a tunnel that
+asks for it (`useConfig` on the stored connection, on by default for new
+ones and off for those stored before; `--ssh-no-config` switches it off in
+the CLI). The SSH host may then be an alias, and the file supplies what
+the connection leaves out: `HostName`, `User`, `Port`, `IdentityFile`,
+`CertificateFile` and `ProxyJump`, by OpenSSH's rule that the first value
+found counts. `Include` is followed, `Match all` applies, any other
+`Match` block is skipped, and a `ProxyCommand` is refused with a message
+unless the connection names its jump hosts itself. A value set on the
+connection wins. The file is read at every connect and never written.
+Neither crate that parses this file covers `Include` and
+`CertificateFile`, which is why the parser is the project's own.
+
+A connection that says "the agent" and reads the file logs in as `ssh`
+would (`SshAuth::Default`): the agent's keys, then the identity files of
+the file (or `id_ed25519`, `id_ecdsa`, `id_rsa`), then, with someone to
+ask, keyboard-interactive and a password. Jump hosts, from the
+connection's "Jump hosts" field in `ssh -J` syntax or from `ProxyJump`,
+log in the same way, each resolved through the file like a host of its
+own. An unknown host key stops the connect once per hop.
+
 ### Questions at connect time
 
 A login can need something the profile does not hold: the passphrase of
