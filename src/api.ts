@@ -648,6 +648,9 @@ export const api = {
   /// The backend stopped waiting for the question with this id.
   onConnectPromptClosed: (handler: (id: number) => void): Promise<UnlistenFn> => listen<number>("connect:prompt-closed", (e) => handler(e.payload)),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),
+  /// A copy with a new name, directly after the original; its secrets are
+  /// copied in the keychain.
+  profileDuplicate: (id: string) => invoke<Omit<StoredProfile, "indexBytes">>("profile_duplicate", { id }),
   /// One place up or down among the connections of its group.
   profileMove: (id: string, up: boolean) => invoke<void>("profile_move", { id, up }),
   profileClearIndex: (id: string) => invoke<void>("profile_clear_index", { id }),

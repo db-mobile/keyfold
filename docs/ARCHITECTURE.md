@@ -163,6 +163,12 @@ connection names it. The order within a group is the order in
 Alt+Up and Alt+Down on a focused row, swap it with its neighbour of the
 same group (`ProfileStore::shift`, `profile_move`).
 
+"Duplicate" (`profile_duplicate`) stores a copy at once, directly after
+its original and under a free name ("orders (copy)", "orders (copy 2)"),
+and opens the editor on it. The copy has an id of its own, so no index,
+and its secrets are copied in the keychain entry by entry; one that could
+not be copied is asked for at the first connect.
+
 Index folders that belong to no stored connection (a connect by URL leaves
 one per server and database) are listed below the URL field as "Other
 indexes" with their size and a "Clear index" action (`indexes_orphans`,

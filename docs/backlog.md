@@ -52,8 +52,8 @@ that left it open and what it would take.
   since 2026-11-29. Still open: drag and drop, folders as objects that can
   be collapsed or renamed in one place, moving a connection past another
   group's section (it changes groups in the editor).
-- No duplicating of stored connections, no "test connection" in the
-  editor, no import or export.
+- Stored connections can be duplicated since 2026-11-29. Still open: no
+  "test connection" in the editor, no import or export.
 - Global settings: fold thresholds (step four), auto-index threshold
   (currently 20M keys in `session.rs`).
 

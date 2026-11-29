@@ -556,6 +556,16 @@ impl ProfileStore {
         Ok(true)
     }
 
+    /// Insert a new profile directly after the one with id `after`, or at
+    /// the end when that one is gone.
+    pub fn insert_after(&self, after: &str, profile: StoredProfile) -> Result<(), String> {
+        let _guard = self.lock.lock().map_err(|_| "profile store poisoned")?;
+        let mut all = self.read()?;
+        let at = all.iter().position(|p| p.id == after).map_or(all.len(), |i| i + 1);
+        all.insert(at, profile);
+        self.write(all)
+    }
+
     /// Move a profile one place up or down among those of its group,
     /// which need not be neighbours in the file. `false`: it is the first
     /// or last of its group already, or not stored.
@@ -917,6 +927,61 @@ pub async fn index_orphan_clear(
     blocking(move || {
         let stored: Vec<String> = store.list()?.into_iter().map(|p| p.id).collect();
         remove_orphan_index(&cache_dir, &stored, &name)
+    })
+    .await
+}
+
+/// The name of a copy: "orders (copy)", then "orders (copy 2)" and so on,
+/// whichever no stored connection has yet.
+fn copy_name(name: &str, taken: &[StoredProfile]) -> String {
+    let free = |candidate: &String| !taken.iter().any(|p| &p.name == candidate);
+    std::iter::once(format!("{name} (copy)"))
+        .chain((2..).map(|n| format!("{name} (copy {n})")))
+        .find(free)
+        .expect("the numbers do not run out")
+}
+
+/// Copy a stored connection: everything but its id, its name and its
+/// index. The copy stands directly after the original, in the same group.
+/// Its secrets are copied in the keychain entry by entry; one that cannot
+/// be copied is simply not there, and is asked for at the first connect.
+#[tauri::command]
+pub async fn profile_duplicate(store: State<'_, Arc<ProfileStore>>, id: String) -> Result<StoredProfile, String> {
+    let store = Arc::clone(&store);
+    blocking(move || {
+        let original = store.get(&id)?.ok_or_else(|| format!("no stored connection {id}"))?;
+        let mut copy = StoredProfile {
+            id: uuid::Uuid::new_v4().hyphenated().to_string(),
+            name: copy_name(&original.name, &store.list()?),
+            ..original.clone()
+        };
+        let carry = |saved: bool, from: &str, to: &str| -> bool {
+            if !saved {
+                return false;
+            }
+            match secrets::get(from).and_then(|s| s.map(|s| secrets::set(to, &s)).transpose()) {
+                Ok(Some(())) => true,
+                Ok(None) => false,
+                Err(e) => {
+                    tracing::warn!(%id, "a secret was not copied to the duplicate: {e}");
+                    false
+                }
+            }
+        };
+        copy.password_saved = carry(original.password_saved, &original.id, &copy.id);
+        copy.ssh_secret_saved = carry(
+            original.ssh_secret_saved,
+            &secrets::ssh_account(&original.id),
+            &secrets::ssh_account(&copy.id),
+        );
+        copy.sentinel_secret_saved = carry(
+            original.sentinel_secret_saved,
+            &secrets::sentinel_account(&original.id),
+            &secrets::sentinel_account(&copy.id),
+        );
+        store.insert_after(&original.id, copy.clone())?;
+        tracing::info!(from = %original.id, id = %copy.id, name = %copy.name, "stored connection duplicated");
+        Ok(copy)
     })
     .await
 }
@@ -1406,6 +1471,24 @@ mod tests {
         assert!(!store.shift("y", true).unwrap());
         assert!(!store.shift("nobody", true).unwrap());
         assert_eq!(order(), "aycxb");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_gets_a_free_name_and_stands_after_its_original() {
+        let (store, dir) = temp_store("copy");
+        for (id, name) in [("a", "orders"), ("b", "stock"), ("c", "orders (copy)")] {
+            store.upsert(sample(id, name)).unwrap();
+        }
+        let all = store.list().unwrap();
+        assert_eq!(copy_name("stock", &all), "stock (copy)");
+        assert_eq!(copy_name("orders", &all), "orders (copy 2)");
+        assert_eq!(copy_name("orders (copy)", &all), "orders (copy) (copy)");
+
+        store.insert_after("a", sample("a2", "orders (copy 2)")).unwrap();
+        store.insert_after("gone", sample("z", "last")).unwrap();
+        let order: Vec<String> = store.list().unwrap().into_iter().map(|p| p.id).collect();
+        assert_eq!(order, ["a", "a2", "b", "c", "z"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

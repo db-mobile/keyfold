@@ -189,6 +189,13 @@ export function createConnectionsModel(props: ConnectionsProps) {
     connecting: (p: StoredProfile) => busy() === p.id,
     connect: (p: StoredProfile) => void connect(p),
     remove: (p: StoredProfile) => void remove(p),
+    /// The copy exists at once; the editor opens on it for what should differ.
+    duplicate: (p: StoredProfile) =>
+      void change(
+        api.profileDuplicate(p.id).then((copy) => {
+          setEditing({ ...copy });
+        }),
+      ),
     clearIndex: (p: StoredProfile) => void clearIndex(p),
     create: () => setEditing(blank()),
     edit: (p: StoredProfile) => setEditing({ ...p }),

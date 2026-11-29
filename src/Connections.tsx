@@ -101,6 +101,7 @@ export default function Connections(props: ConnectionsProps) {
                             {(close) => (
                               <div role="menu">
                                 <MenuItem onClick={() => (close(), m.edit(p))}>Edit…</MenuItem>
+                                <MenuItem onClick={() => (close(), m.duplicate(p))}>Duplicate</MenuItem>
                                 <MenuItem disabled={!m.canMoveUp(p)} onClick={() => (close(), m.moveUp(p))}>
                                   Move up
                                 </MenuItem>

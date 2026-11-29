@@ -37,6 +37,12 @@ function manager(initial: StoredProfile[] = [], orphans: OrphanIndex[] = []) {
       }
       return Promise.resolve();
     }),
+    profileDuplicate: vi.fn((id: string) => {
+      const at = stored.findIndex((p) => p.id === id);
+      const copy = { ...stored[at], id: `${id}-copy`, name: `${stored[at].name} (copy)`, indexBytes: 0 };
+      stored = [...stored.slice(0, at + 1), copy, ...stored.slice(at + 1)];
+      return Promise.resolve(copy);
+    }),
     profileDelete: vi.fn((id: string) => {
       stored = stored.filter((p) => p.id !== id);
       return Promise.resolve();
@@ -127,6 +133,22 @@ describe("groups and order", () => {
     // at the top of its group nothing more happens, and plain arrows are left alone
     await user.keyboard("{Alt>}{ArrowUp}{/Alt}{ArrowDown}");
     expect(api.profileMove).toHaveBeenCalledTimes(1);
+  });
+
+  it("duplicates a connection and opens the editor on the copy", async () => {
+    const { api, user } = manager([storedProfile({ id: "a", name: "Alpha", passwordSaved: true, indexBytes: 5 * MB }), storedProfile({ id: "b", name: "Beta" })]);
+    await user.click(within(await openMenu(user, "Alpha")).getByRole("menuitem", { name: "Duplicate" }));
+    const dialog = await editor();
+    expect(api.profileDuplicate).toHaveBeenCalledExactlyOnceWith("a");
+    expect(field(dialog, "Name")).toHaveValue("Alpha (copy)");
+    // the copy is stored already: it is in the list behind the dialog, after its original and without an index
+    expect(names(screen.getByRole("list", { name: "Stored connections" }))).toEqual(["Alpha", "Alpha (copy)", "Beta"]);
+    await user.clear(field(dialog, "Name"));
+    await user.type(field(dialog, "Name"), "Alpha staging");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
+    const [input, password] = api.profileSave.mock.calls[0];
+    expect([input.id, input.name, password]).toEqual(["a-copy", "Alpha staging", null]);
   });
 
   it("takes the group from the editor and offers the ones in use", async () => {
