@@ -55,6 +55,11 @@ describe layout and intentional exceptions, they do not restyle controls.
 - **Dialogs** go through `src/ui/Dialog.tsx` (focus stays inside, returns on
   close, Escape closes). Confirmations use `ask()` from `src/dialog.tsx`, which
   renders the alert layout. Forms that hold typed input are `persistent`.
+- **A form longer than one screen is split into pages** behind a
+  `view-switcher` (`role="tablist"`), all pages in one size so the dialog
+  does not jump. A page whose feature is switched on carries a dot in the
+  switcher and says "on" to a screen reader. What applies to the whole form
+  (errors, results, the actions) stays outside the pages.
 - **Popovers and menus** go through `src/ui/Popover.tsx`. A container that
   holds one must not clip (`overflow: visible`).
 - **Feedback:** the result of a write is a toast (`toast()`); what the user

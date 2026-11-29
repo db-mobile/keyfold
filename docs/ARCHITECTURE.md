@@ -150,7 +150,11 @@ Services, Credential Manager, Secret Service) under the service
 list shows each connection's index size and offers connect, edit, "clear
 index" and delete (which also removes the keychain entry and the index
 folder). The editor takes the fields one by one or fills them from a
-pasted URL. Scan profile and target changed in the header are written
+pasted URL. It has four pages behind a view switcher (Connection, TLS,
+SSH tunnel, Index and scan), one size for all of them, and a dot in the
+switcher on TLS and SSH tunnel while they are on; the test line, the
+error and the buttons stay under every page, and an error that names
+another page's subject opens that page. Scan profile and target changed in the header are written
 back to the stored connection. "Quick connect by URL" stores nothing.
 `KEYFOLD_AUTOPROFILE=<url>` stores, connects, lists and deletes a
 connection, for smoke tests.

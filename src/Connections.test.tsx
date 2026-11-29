@@ -74,6 +74,8 @@ function manager(initial: StoredProfile[] = [], orphans: OrphanIndex[] = []) {
 
 const editor = () => screen.findByRole("dialog");
 const field = (dialog: HTMLElement, label: string | RegExp) => within(dialog).getByLabelText(label);
+/// Go to one of the editor's pages: Connection, TLS, SSH tunnel, Index and scan.
+const openPage = (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, name: string | RegExp) => user.click(within(dialog).getByRole("tab", { name }));
 const openMenu = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
   await user.click(await screen.findByRole("button", { name: `More for ${name}` }));
   return screen.getByRole("menu");
@@ -92,7 +94,59 @@ describe("an empty manager", () => {
     expect(field(dialog, "Port")).toHaveValue(6379);
     expect(field(dialog, "Database")).toHaveValue(0);
     expect(field(dialog, /^Environment/)).toHaveValue("dev");
+
+    // the first page is the connection alone; the rest is one click away
+    const tabs = within(dialog).getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Connection", "TLS", "SSH tunnel", "Index and scan"]);
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    expect(within(dialog).getByRole("tabpanel", { name: "Connection" })).toBeInTheDocument();
+    for (const elsewhere of ["SSH host", "CA file", /^Scan from/]) expect(within(dialog).queryByLabelText(elsewhere)).not.toBeInTheDocument();
+    await openPage(user, dialog, "SSH tunnel");
+    expect(within(dialog).queryByLabelText("Host")).not.toBeInTheDocument();
     expect(field(dialog, "SSH host")).toBeDisabled();
+    await openPage(user, dialog, "Index and scan");
+    expect(field(dialog, /^Scan from/)).toHaveValue("auto");
+  });
+
+  it("marks the pages whose feature is on and keeps what was typed on a page that was left", async () => {
+    const { api, user } = manager();
+    await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
+    const dialog = await editor();
+    await user.type(field(dialog, "Name"), "Orders");
+    await openPage(user, dialog, "TLS");
+    await user.click(within(dialog).getByRole("switch", { name: "TLS" }));
+    await user.type(field(dialog, "CA file"), "~/ca.pem");
+    expect(within(dialog).getByRole("tab", { name: "TLS, on" })).toHaveAttribute("aria-selected", "true");
+    await openPage(user, dialog, "SSH tunnel");
+    expect(within(dialog).getByRole("tab", { name: "SSH tunnel" })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("switch", { name: /^SSH tunnel/ }));
+    await user.type(field(dialog, "SSH host"), "bastion");
+    expect(within(dialog).getByRole("tab", { name: "SSH tunnel, on" })).toBeInTheDocument();
+
+    // back and forth: nothing typed is lost
+    await openPage(user, dialog, "Connection");
+    expect(field(dialog, "Name")).toHaveValue("Orders");
+    await openPage(user, dialog, "TLS, on");
+    expect(field(dialog, "CA file")).toHaveValue("~/ca.pem");
+    await user.click(within(dialog).getByRole("switch", { name: "TLS" }));
+    expect(within(dialog).getByRole("tab", { name: "TLS" })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
+    expect(api.profileSave.mock.calls[0][0]).toMatchObject({ name: "Orders", tls: false, ssh: { host: "bastion" } });
+  });
+
+  it("opens the page an error is about", async () => {
+    const { api, user } = manager();
+    api.profileSave.mockRejectedValueOnce("the SSH tunnel needs a user name").mockRejectedValueOnce("a connection needs a name");
+    await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
+    const dialog = await editor();
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("the SSH tunnel needs a user name");
+    expect(within(dialog).getByRole("tabpanel", { name: "SSH tunnel" })).toBeInTheDocument();
+    // an error that names no page leaves the editor where it is
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("a connection needs a name");
+    expect(within(dialog).getByRole("tabpanel", { name: "SSH tunnel" })).toBeInTheDocument();
   });
 });
 
@@ -231,6 +285,7 @@ describe("the editor", () => {
     await user.clear(field(dialog, "Port"));
     await user.type(field(dialog, "Port"), "6400");
     await user.selectOptions(field(dialog, /^Environment/), "prod");
+    await openPage(user, dialog, "Index and scan");
     await user.selectOptions(field(dialog, /^Scan from/), "replica");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
 
@@ -281,8 +336,9 @@ describe("the editor", () => {
     expect(field(dialog, "Database")).toHaveValue(2);
     expect(field(dialog, "Username")).toHaveValue("app");
     expect(field(dialog, "Password")).toHaveValue("s3cret");
-    expect(within(dialog).getByRole("switch", { name: "TLS" })).toBeChecked();
     expect(field(dialog, "Fill from a URL")).toHaveValue("");
+    // a rediss:// URL switched TLS on, which the switcher shows without leaving the page
+    expect(within(dialog).getByRole("tab", { name: "TLS, on" })).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.profileSave).toHaveBeenCalled());
@@ -354,11 +410,16 @@ describe("the editor", () => {
     await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
     const dialog = await editor();
     await user.type(field(dialog, "Name"), "Local");
+    await openPage(user, dialog, "TLS");
     await user.click(within(dialog).getByRole("switch", { name: "TLS" }));
+    await openPage(user, dialog, "Connection");
     await user.selectOptions(field(dialog, "Connect over"), "socket");
     expect(within(dialog).queryByLabelText("Host")).not.toBeInTheDocument();
+    // TLS went off with the choice of a socket, and neither it nor the tunnel can be switched on
+    await openPage(user, dialog, "TLS");
     expect(within(dialog).getByRole("switch", { name: "TLS" })).toBeDisabled();
     expect(within(dialog).getByRole("switch", { name: "TLS" })).not.toBeChecked();
+    await openPage(user, dialog, "SSH tunnel");
     expect(within(dialog).getByRole("switch", { name: /^SSH tunnel/ })).toBeDisabled();
 
     // an empty path is caught before anything is sent
@@ -366,6 +427,7 @@ describe("the editor", () => {
     expect(await within(dialog).findByText("Enter the path of the socket.")).toBeInTheDocument();
     expect(api.profileSave).not.toHaveBeenCalled();
 
+    // the empty path is on the first page, and the editor went back to it
     await user.type(field(dialog, "Socket"), "/run/valkey/valkey.sock");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
@@ -401,7 +463,9 @@ describe("the editor", () => {
     await user.click(within(await openMenu(user, "Orders")).getByRole("menuitem", { name: "Edit…" }));
     const again = await editor();
     expect(field(again, "Sentinels")).toHaveValue("s1.internal:26379, s2.internal:26379, s3.internal");
+    await openPage(user, again, "TLS");
     expect(within(again).getByRole("switch", { name: "TLS" })).toBeEnabled();
+    await openPage(user, again, "Connection");
     await user.selectOptions(field(again, "Connect over"), "tcp");
     await user.selectOptions(field(again, "Connect over"), "sentinel");
     expect(field(again, "Primary name")).toHaveValue("orders");
@@ -459,6 +523,7 @@ describe("the editor", () => {
     api.chooseFile.mockResolvedValueOnce("/etc/ssl/private-ca.pem").mockResolvedValueOnce(null).mockResolvedValueOnce("/home/me/.ssh/id_work");
     await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
     const dialog = await editor();
+    await openPage(user, dialog, "TLS");
     expect(within(dialog).getByRole("button", { name: "Choose the ca file" })).toBeDisabled();
     await user.click(within(dialog).getByRole("switch", { name: "TLS" }));
     await user.click(within(dialog).getByRole("button", { name: "Choose the ca file" }));
@@ -469,6 +534,7 @@ describe("the editor", () => {
     await waitFor(() => expect(api.chooseFile).toHaveBeenCalledTimes(2));
     expect(field(dialog, "CA file")).toHaveValue("/etc/ssl/private-ca.pem");
 
+    await openPage(user, dialog, "SSH tunnel");
     await user.click(within(dialog).getByRole("switch", { name: /^SSH tunnel/ }));
     expect(within(dialog).getByRole("button", { name: "Choose the key file" })).toBeDisabled();
     await user.selectOptions(field(dialog, "Log in with"), "key");
@@ -480,6 +546,7 @@ describe("the editor", () => {
     const { api, user } = manager();
     await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
     const dialog = await editor();
+    await openPage(user, dialog, "TLS");
     expect(field(dialog, "CA file")).toBeDisabled();
     await user.click(within(dialog).getByRole("switch", { name: "TLS" }));
     await user.type(field(dialog, "CA file"), "~/ca.pem");
@@ -495,6 +562,7 @@ describe("the editor", () => {
     const { api, user } = manager();
     await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
     const dialog = await editor();
+    await openPage(user, dialog, "SSH tunnel");
     await user.click(within(dialog).getByRole("switch", { name: /^SSH tunnel/ }));
     await user.type(field(dialog, "SSH host"), "bastion.example");
     await user.type(field(dialog, "SSH user"), "ops");
@@ -507,8 +575,9 @@ describe("the editor", () => {
     const { api, user } = manager();
     await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
     const dialog = await editor();
-    await user.click(within(dialog).getByRole("switch", { name: /^SSH tunnel/ }));
     await user.type(field(dialog, "Name"), "Prod");
+    await openPage(user, dialog, "SSH tunnel");
+    await user.click(within(dialog).getByRole("switch", { name: /^SSH tunnel/ }));
     await user.type(field(dialog, "SSH host"), "prod-bastion");
     await user.type(field(dialog, "SSH port"), "2222");
     await user.clear(field(dialog, "SSH port"));
@@ -533,6 +602,7 @@ describe("the editor", () => {
 
     await user.click(within(await openMenu(user, "Prod")).getByRole("menuitem", { name: "Edit…" }));
     const again = await editor();
+    await openPage(user, again, "SSH tunnel, on");
     await user.click(within(again).getByRole("checkbox", { name: /^Read ~\/\.ssh\/config/ }));
     await user.selectOptions(field(again, "Log in with"), "interactive");
     await user.click(within(again).getByRole("button", { name: "Save" }));

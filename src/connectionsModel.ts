@@ -18,6 +18,17 @@ export interface ConnectionsProps {
   onPreferences: () => void;
 }
 
+/// The pages of the editor.
+export type EditorPage = "connection" | "tls" | "ssh" | "index";
+
+/// Where what an error is about can be changed, when the message says.
+const pageOf = (message: string): EditorPage | null => {
+  if (/\bssh\b|key file|jump host/i.test(message)) return "ssh";
+  if (/certificate|client key|CA file|\bTLS\b/i.test(message)) return "tls";
+  if (/socket|sentinel/i.test(message)) return "connection";
+  return null;
+};
+
 /// The connections of one group, in their stored order.
 export interface Section {
   title: string;
@@ -285,6 +296,14 @@ export function createEditorModel(props: EditorProps) {
   const [url, setUrl] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
+  const [page, setPage] = createSignal<EditorPage>("connection");
+  /// Show why something failed, on the page where it can be put right.
+  const fail = (e: unknown) => {
+    const message = String(e);
+    setError(message);
+    const where = pageOf(message);
+    if (where) setPage(where);
+  };
   /// The outcome of the last test, until a field changes.
   const [tested, setTested] = createSignal<string | null>(null);
   const [testing, setTesting] = createSignal(false);
@@ -328,7 +347,7 @@ export function createEditorModel(props: EditorProps) {
   };
   const incomplete = () => {
     if (d().socket !== null && d().socket!.trim() === "") {
-      setError("Enter the path of the socket.");
+      fail("Enter the path of the socket.");
       return true;
     }
     return false;
@@ -342,7 +361,7 @@ export function createEditorModel(props: EditorProps) {
       const saved = await api.profileSave(...toSend());
       await props.onSaved(saved, thenConnect);
     } catch (e) {
-      setError(String(e));
+      fail(e);
     } finally {
       setBusy(false);
     }
@@ -358,7 +377,7 @@ export function createEditorModel(props: EditorProps) {
     try {
       setTested(testLine(await trusting(() => api.profileTest(...toSend()))));
     } catch (e) {
-      setError(String(e));
+      fail(e);
     } finally {
       setBusy(false);
       setTesting(false);
@@ -373,6 +392,16 @@ export function createEditorModel(props: EditorProps) {
     error,
     busy,
     title: () => (d().id ? `Edit ${props.draft.name}` : "New connection"),
+    // the pages; one whose feature is switched on says so in the switcher
+    pages: (): { id: EditorPage; label: string; on: boolean; spoken: string }[] => [
+      { id: "connection", label: "Connection", on: false, spoken: "Connection" },
+      { id: "tls", label: "TLS", on: d().tls, spoken: d().tls ? "TLS, on" : "TLS" },
+      { id: "ssh", label: "SSH tunnel", on: d().ssh !== null, spoken: d().ssh !== null ? "SSH tunnel, on" : "SSH tunnel" },
+      { id: "index", label: "Index and scan", on: false, spoken: "Index and scan" },
+    ],
+    shows: (id: EditorPage) => page() === id,
+    setPage,
+    pageLabel: () => ({ connection: "Connection", tls: "TLS", ssh: "SSH tunnel", index: "Index and scan" })[page()],
     canFill: () => url().trim() !== "",
     /// The stored password can only be removed while no new one is typed.
     canForget: () => d().passwordSaved && password() === "",
@@ -429,8 +458,8 @@ export function createEditorModel(props: EditorProps) {
     setSshUseConfig: (useConfig: boolean) => setSsh({ useConfig }),
     // what the configuration file can fill in is said in the empty field
     sshPortHint: () => ((d().ssh ?? sshDraft).useConfig ? "Config, 22" : "22"),
-    sshUserHint: () => ((d().ssh ?? sshDraft).useConfig ? "From the configuration, or yours" : ""),
-    sshHostHint: () => ((d().ssh ?? sshDraft).useConfig ? "bastion.example or an alias" : "bastion.example"),
+    sshUserHint: () => ((d().ssh ?? sshDraft).useConfig ? "Config, or yours" : ""),
+    sshHostHint: () => ((d().ssh ?? sshDraft).useConfig ? "Host or alias" : "bastion.example"),
     sshJumpHint: () => ((d().ssh ?? sshDraft).useConfig ? "From the configuration" : "user@host:port, …"),
     setSshUser: (user: string) => setSsh({ user }),
     setSshAuth: (auth: string) => setSsh({ auth: auth as SshSettings["auth"] }),

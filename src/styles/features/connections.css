@@ -85,6 +85,40 @@
   max-width: 280px;
 }
 
+/* The editor's pages: a switcher, then one page at a time. The page area
+   is as high as the tallest page, so changing pages does not resize the
+   dialog. */
+.editor-pages {
+  align-self: center;
+}
+
+/* The mark of a page whose feature is switched on. */
+.editor-pages .page-on {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--accent-color);
+}
+
+.editor-page {
+  min-height: 400px;
+}
+
+/* Where the outcome of a test or the reason of a failure appears: two
+   lines that are always there, so the dialog keeps its size. A longer
+   message scrolls inside them. */
+.editor-status {
+  height: calc(2 * 1.4em);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.editor-status > p {
+  margin: 0;
+}
+
 /* Who answered a connection test. */
 .test-result {
   display: flex;
