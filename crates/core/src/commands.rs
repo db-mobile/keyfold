@@ -396,6 +396,17 @@ pub mod write {
 pub mod testing {
     use super::*;
 
+    /// A test that needs a server it was not given skips itself. With
+    /// `KEYFOLD_EXPECT_REACH=1` (set by `scripts/matrix.sh` and CI, where
+    /// every server is started) that is a failure, so a server that did
+    /// not come up cannot pass as a green run.
+    pub fn skip(why: &str) {
+        if std::env::var("KEYFOLD_EXPECT_REACH").ok().as_deref() == Some("1") {
+            panic!("{why}, and KEYFOLD_EXPECT_REACH=1 forbids skipping");
+        }
+        eprintln!("{why}; skipping");
+    }
+
     /// `SET key value`
     pub fn set(key: &[u8], value: &[u8]) -> Cmd {
         write::set(key, value, false)
@@ -505,14 +516,17 @@ mod tests {
         let source = include_str!("commands.rs");
         let doc = include_str!("../../../docs/commands.md");
         let mut missing = Vec::new();
-        for line in source.lines() {
-            if let Some(rest) = line.trim().strip_prefix("redis::cmd(\"") {
-                let name = rest.split('"').next().unwrap();
-                if !doc.contains(&format!("`{name}")) {
-                    missing.push(name.to_string());
-                }
+        // every occurrence, not only a line that starts with one: most
+        // builders assign the command to a variable first
+        let mut seen = 0;
+        for rest in source.split("redis::cmd(\"").skip(1) {
+            let name = rest.split('"').next().unwrap();
+            seen += 1;
+            if !doc.contains(&format!("`{name}")) && !missing.iter().any(|m| m == name) {
+                missing.push(name.to_string());
             }
         }
+        assert!(seen > 40, "the scan found only {seen} builders; has their spelling changed?");
         assert!(missing.is_empty(), "undocumented commands: {missing:?}");
     }
 

@@ -709,16 +709,55 @@ Rationale:
   port on demand and names are resolved on the bastion.
 - An SSH client inside the app behaves the same on Linux, macOS and Windows
   with nothing installed, and lets the app ask for a passphrase and show a
-  host key. The cost is accepted: `~/.ssh/config` and `ProxyJump` are not
-  read in the first version.
+  host key. The cost was accepted at first: `~/.ssh/config` and `ProxyJump`
+  were not read. Amended 2026-11-29: both are read, see "Connection reach"
+  below.
 
 Conventions:
 
 - Every connection of a profile goes through the same tunnel, at the one
   place where the connection manager connects; the logical node address
   stays the announced one.
-- The tunnel is a property of a stored connection. Quick connect by URL has
-  none.
+- The tunnel is a property of a stored connection. Quick connect by URL had
+  none; amended 2026-11-29, it takes an optional `user@host[:port]`.
+
+**Connection reach: Sentinel, Unix sockets, TLS parameters, SSH as OpenSSH
+users know it** (decided 2026-11-29). Rationale:
+
+- A browser for production databases has to reach them the way they are
+  deployed. Sentinel-managed primaries, servers that only listen on a
+  socket, private certificate authorities with client certificates, and
+  bastions described in `~/.ssh/config` behind a jump host are all common,
+  and each was a dead end.
+- Sentinel discovery is ours, like the cluster topology: raw
+  `SENTINEL GET-MASTER-ADDR-BY-NAME` to the listed sentinels in turn, and
+  the answer is believed only when the node it names reports a primary
+  role. The crate's `sentinel` feature is not used, so the command list
+  stays complete. Replicas come from `INFO replication` as before.
+- TLS parameters are a CA file, a client certificate and its key, as PEM
+  file paths on the profile, read at connect time. They apply to every
+  node of the profile. Nothing of them is a secret the app stores; an
+  encrypted client key is not supported.
+- A Unix socket is one more address of the profile's own node. Nodes the
+  server announces (replicas, cluster nodes) stay TCP.
+- `~/.ssh/config` is read for what a tunnel needs (`HostName`, `User`,
+  `Port`, `IdentityFile`, `CertificateFile`, `ProxyJump`, `Include`); a
+  field set in the connection wins over the file. A jump chain is walked
+  inside the app, one login per hop, each with its own host key check.
+  `ProxyCommand` is refused with a message, because it would run a program.
+
+Conventions:
+
+- The backend may ask the user a question while it connects (a passphrase,
+  a password, the rounds of a keyboard-interactive login): an event with
+  an id, answered by one command, with a timeout. The answer lives for the
+  session and is never stored. Without someone to ask (tests, a CLI
+  without a terminal) the connect fails as it did.
+- A failover is followed where a command is sent: on a transport error or
+  a `READONLY` reply the primary is resolved again before the one retry.
+  A running scan fails and is started again by the user.
+- Not supported and said so in the form: a socket together with TLS or a
+  tunnel, a server name that differs from the host connected to.
 
 ### Still open
 

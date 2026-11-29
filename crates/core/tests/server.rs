@@ -17,7 +17,7 @@ async fn test_url() -> Option<(String, tokio::sync::MutexGuard<'static, ()>)> {
     match std::env::var("KEYFOLD_TEST_URL") {
         Ok(u) if !u.is_empty() => Some((u, DB_LOCK.lock().await)),
         _ => {
-            eprintln!("KEYFOLD_TEST_URL not set; skipping live-server test");
+            testing::skip("KEYFOLD_TEST_URL is not set");
             None
         }
     }
@@ -1427,7 +1427,7 @@ async fn scans_prefer_a_reachable_replica() {
     use keyfold_core::{Role, ScanTarget};
     let Some((url, _guard)) = test_url().await else { return };
     if std::env::var("KEYFOLD_TEST_REPLICA").ok().as_deref() != Some("1") {
-        eprintln!("KEYFOLD_TEST_REPLICA not set; skipping replica test");
+        testing::skip("KEYFOLD_TEST_REPLICA is not set");
         return;
     }
     let (manager, mut conn) = connect(&url).await;

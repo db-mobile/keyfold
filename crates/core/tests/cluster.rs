@@ -20,7 +20,7 @@ async fn cluster_url() -> Option<(String, tokio::sync::MutexGuard<'static, ()>)>
     match std::env::var("KEYFOLD_TEST_CLUSTER_URL") {
         Ok(u) if !u.is_empty() => Some((u, DB_LOCK.lock().await)),
         _ => {
-            eprintln!("KEYFOLD_TEST_CLUSTER_URL not set; skipping cluster test");
+            testing::skip("KEYFOLD_TEST_CLUSTER_URL is not set");
             None
         }
     }

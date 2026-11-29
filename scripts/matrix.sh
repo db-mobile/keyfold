@@ -24,7 +24,7 @@ for entry in "${MATRIX[@]}"; do
     continue
   fi
   # shellcheck disable=SC2046
-  if env $(scripts/servers.sh env | xargs) KEYFOLD_EXPECT_SERVER="$expect" cargo test --workspace "$@"; then
+  if env $(scripts/servers.sh env | xargs) KEYFOLD_EXPECT_SERVER="$expect" KEYFOLD_EXPECT_REACH=1 cargo test --workspace "$@"; then
     echo "=== $image: ok"
   else
     echo "=== $image: FAILED"

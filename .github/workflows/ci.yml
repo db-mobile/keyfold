@@ -77,6 +77,8 @@ jobs:
       - run: cargo test --workspace --exclude keyfold-app
         env:
           KEYFOLD_EXPECT_SERVER: ${{ matrix.expect }}
+          # every server above is up, so a test that skips itself fails
+          KEYFOLD_EXPECT_REACH: 1
       - name: Stop servers
         if: always()
         run: scripts/servers.sh stop

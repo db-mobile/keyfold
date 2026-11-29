@@ -75,7 +75,7 @@ async fn bastion() -> Option<Bastion> {
         var("KEYFOLD_TEST_SSH_PASSWORD"),
         var("KEYFOLD_TEST_SSH_URL"),
     ) else {
-        eprintln!("KEYFOLD_TEST_SSH and its companions are not set; skipping the tunnel test");
+        testing::skip("KEYFOLD_TEST_SSH and its companions are not set");
         return None;
     };
     Some(Bastion {
@@ -291,7 +291,7 @@ async fn keyspace_notifications_arrive_through_the_tunnel() {
 async fn a_cluster_is_reached_node_by_node_through_the_tunnel() {
     let Some(b) = bastion().await else { return };
     let Ok(url) = std::env::var("KEYFOLD_TEST_CLUSTER_URL") else {
-        eprintln!("KEYFOLD_TEST_CLUSTER_URL not set; skipping");
+        testing::skip("KEYFOLD_TEST_CLUSTER_URL is not set");
         return;
     };
     b.trust().await;
