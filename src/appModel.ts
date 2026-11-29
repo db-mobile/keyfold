@@ -3,8 +3,8 @@
 // automation the smoke tests drive. The markup is in `App.tsx`.
 
 import { createSignal, onCleanup, onMount } from "solid-js";
-import { api, type Connection, type DeleteTarget, type HostKey, type IndexMode, type KeyRef, type SshSettings, type ScanProfile, type ScanProgress, type ScanTarget } from "./api";
-import { ask } from "./dialogModel";
+import { api, type Connection, type DeleteTarget, type IndexMode, type KeyRef, type ProfileInput, type SshSettings, type ScanProfile, type ScanProgress, type ScanTarget } from "./api";
+import { trustHostKeysUnasked, trusting } from "./hostKeyModel";
 import { isBinary, textKey } from "./keyRef";
 import { pushRecent } from "./jumpPaletteModel";
 import type { NavView } from "./keyListModel";
@@ -116,11 +116,12 @@ export function createAppModel() {
         const [bastion, keyPath] = (opts.autoprofileSsh ?? "").split(",");
         const m = /^(.+)@(.+?)(?::(\d+))?$/.exec(bastion);
         const ssh: SshSettings | null = m ? { user: m[1], host: m[2], port: Number(m[3] ?? 22), auth: keyPath ? "key" : "agent", keyPath: keyPath || null, certPath: null, useConfig: false, jump: null } : null;
-        autoTrust = ssh !== null;
-        const saved = await api.profileSave(
-          { id: null, name: "smoke test", group: null, host: u.host, port: u.port, socket: u.socket, sentinel: null, db: u.db, username: u.username, tls: u.tls, tlsInsecure: u.tlsInsecure, tlsFiles: { ca: null, cert: null, key: null }, tag: "dev", scanProfile: null, scanTarget: "auto", ephemeralIndex: null, indexMode: null, ssh },
-          u.password,
-        );
+        trustHostKeysUnasked(ssh !== null);
+        const input: ProfileInput = { id: null, name: "smoke test", group: null, host: u.host, port: u.port, socket: u.socket, sentinel: null, db: u.db, username: u.username, tls: u.tls, tlsInsecure: u.tlsInsecure, tlsFiles: { ca: null, cert: null, key: null }, tag: "dev", scanProfile: null, scanTarget: "auto", ephemeralIndex: null, indexMode: null, ssh };
+        // the editor's "Test": connect with what is not stored yet
+        const tested = await trusting(() => api.profileTest(input, u.password));
+        api.log("info", `autoprofile test ${tested.server} ${tested.version} ${tested.mode} ${tested.role}, ${tested.dbsize} keys`);
+        const saved = await api.profileSave(input, u.password);
         api.log("info", `autoprofile saved ${JSON.stringify(saved)}`);
         await connectProfile(saved.id);
         const c = conn();
@@ -139,7 +140,7 @@ export function createAppModel() {
     }
     if (opts?.autoconnect) {
       const [p, t] = (opts.autoscanopts ?? "").split(":");
-      autoTrust = !!opts.autoconnectSsh;
+      trustHostKeysUnasked(!!opts.autoconnectSsh);
       await connect(opts.autoconnect, opts.tag, (p as ScanProfile) || null, ((t as ScanTarget) || "auto") as ScanTarget, (opts.automode as IndexMode) || null, opts.autoconnectSsh);
       if (error()) api.log("error", `autoconnect failed: ${error()}`);
       const c0 = conn();
@@ -295,33 +296,6 @@ export function createAppModel() {
     }
   };
 
-  /// A connect through an SSH bastion whose host key is not on record
-  /// stops and reports the key; the user reads its fingerprint and decides.
-  const HOST_KEY = "ssh-host-key-unknown ";
-  /// Development aid: the smoke run of a tunnelled profile accepts the key itself.
-  let autoTrust = false;
-  /// Run a connect, and when it stops at an unknown host key, ask, record
-  /// the key and run it again. A chain of jump hosts shows one key per hop.
-  const trusting = async (connect: () => Promise<Connection>): Promise<Connection> => {
-    for (let hops = 0; ; hops++) {
-      try {
-        return await connect();
-      } catch (e) {
-        const text = String(e);
-        const at = text.indexOf(HOST_KEY);
-        if (at < 0 || hops >= 8) throw e;
-        const key = JSON.parse(text.slice(at + HOST_KEY.length)) as HostKey;
-        if (autoTrust) api.log("info", `the smoke run trusts the SSH host key of ${key.host}:${key.port}: ${key.fingerprint}`);
-        const ok = autoTrust || await ask({
-          title: "Unknown SSH host key",
-          body: `The SSH server ${key.host}:${key.port} is not known yet. Its key has the fingerprint\n\n${key.fingerprint}\n\nCompare it with what the server's administrator gave you. Trust it only if they match.`,
-          confirm: "Trust and connect",
-        });
-        if (!ok) throw new Error(`The SSH host key of ${key.host}:${key.port} was not accepted.`);
-        await api.sshTrust(key);
-      }
-    }
-  };
   const connectTrusting = (id: string) => trusting(() => api.connectProfile(id));
 
   const connectProfile = async (id: string) => {

@@ -3,8 +3,9 @@
 // backend; the webview only ever sends one, it never reads one back.
 
 import { createSignal, onMount } from "solid-js";
-import { api, fmtBytes, type IndexMode, type OrphanIndex, type ProfileInput, type ScanProfile, type ScanTarget, type SentinelSettings, type SshSettings, type StoredProfile } from "./api";
+import { api, fmtBytes, fmtCount, type IndexMode, type OrphanIndex, type ProfileInput, type ScanProfile, type ScanTarget, type SentinelSettings, type SshSettings, type StoredProfile, type TestResult } from "./api";
 import { ask } from "./dialogModel";
+import { trusting } from "./hostKeyModel";
 
 export type Draft = ProfileInput & { passwordSaved: boolean; sshSecretSaved: boolean; sentinelSecretSaved: boolean };
 export type SavedProfile = Omit<StoredProfile, "indexBytes">;
@@ -61,6 +62,16 @@ const blank = (): Draft => ({
 /// A key's passphrase and a password can be stored; the agent and a
 /// keyboard-interactive login have nothing to store.
 const keepsSecret = (ssh: SshSettings) => ssh.auth === "key" || ssh.auth === "password";
+/// A test's answer in one line: "Valkey 9.1.2, standalone primary, 3,204,118 keys, 1 replica, 14 ms".
+const testLine = (t: TestResult) => {
+  const server = t.server.charAt(0).toUpperCase() + t.server.slice(1);
+  const role = t.role === "master" ? "primary" : t.role === "slave" ? "replica" : t.role;
+  const parts = [`${server} ${t.version}`.trim(), `${t.mode} ${role}`];
+  if (t.dbsize !== null) parts.push(`${fmtCount(t.dbsize)} ${t.dbsize === 1 ? "key" : "keys"}`);
+  if (t.replicas > 0) parts.push(`${t.replicas} ${t.replicas === 1 ? "replica" : "replicas"}`);
+  parts.push(`${t.millis} ms`);
+  return parts.join(", ");
+};
 const blankSentinel = (): SentinelSettings => ({ master: "", nodes: [], username: null });
 const blankSsh = (): SshSettings => ({ host: "", port: null, user: "", auth: "agent", keyPath: null, certPath: null, useConfig: true, jump: null });
 
@@ -236,7 +247,13 @@ export function createEditorModel(props: EditorProps) {
   const [url, setUrl] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
-  const set = (patch: Partial<Draft>) => setD({ ...d(), ...patch });
+  /// The outcome of the last test, until a field changes.
+  const [tested, setTested] = createSignal<string | null>(null);
+  const [testing, setTesting] = createSignal(false);
+  const set = (patch: Partial<Draft>) => {
+    setTested(null);
+    setD({ ...d(), ...patch });
+  };
 
   const choose = (title: string, take: (path: string) => void) =>
     void api
@@ -261,25 +278,52 @@ export function createEditorModel(props: EditorProps) {
     }
   };
 
-  const save = async (thenConnect: boolean) => {
-    setError(null);
+  /// What a save or a test sends: the draft without what the backend
+  /// derives, and for each secret null to keep the keychain's or "" to
+  /// remove it.
+  const toSend = () => {
+    const { passwordSaved: _saved, sshSecretSaved: _sshSaved, sentinelSecretSaved: _sentinelSaved, ...input } = d();
+    const pw = password() !== "" ? password() : forget() ? "" : null;
+    const ssh = sshSecret() !== "" ? sshSecret() : forgetSsh() ? "" : null;
+    const sentinel = sentinelSecret() !== "" ? sentinelSecret() : forgetSentinel() ? "" : null;
+    return [input, pw, ssh, sentinel] as const;
+  };
+  const incomplete = () => {
     if (d().socket !== null && d().socket!.trim() === "") {
       setError("Enter the path of the socket.");
-      return;
+      return true;
     }
+    return false;
+  };
+
+  const save = async (thenConnect: boolean) => {
+    setError(null);
+    if (incomplete()) return;
     setBusy(true);
     try {
-      const { passwordSaved: _saved, sshSecretSaved: _sshSaved, sentinelSecretSaved: _sentinelSaved, ...input } = d();
-      // null keeps what the keychain has, "" removes it
-      const pw = password() !== "" ? password() : forget() ? "" : null;
-      const ssh = sshSecret() !== "" ? sshSecret() : forgetSsh() ? "" : null;
-      const sentinel = sentinelSecret() !== "" ? sentinelSecret() : forgetSentinel() ? "" : null;
-      const saved = await api.profileSave(input, pw, ssh, sentinel);
+      const saved = await api.profileSave(...toSend());
       await props.onSaved(saved, thenConnect);
     } catch (e) {
       setError(String(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  /// Connect with what the fields hold now, saved or not, and say who answered.
+  const test = async () => {
+    setError(null);
+    setTested(null);
+    if (incomplete()) return;
+    setBusy(true);
+    setTesting(true);
+    try {
+      setTested(testLine(await trusting(() => api.profileTest(...toSend()))));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+      setTesting(false);
     }
   };
 
@@ -384,6 +428,9 @@ export function createEditorModel(props: EditorProps) {
     setScanProfile: (value: string) => set({ scanProfile: (value || null) as ScanProfile | null }),
     setScanTarget: (value: string) => set({ scanTarget: value as ScanTarget }),
     fill: () => void fill(),
+    tested,
+    testLabel: () => (testing() ? "Testing…" : "Test"),
+    test: () => void test(),
     save: () => void save(false),
     saveAndConnect: () => void save(true),
     focusLater: (el: HTMLElement) => setTimeout(() => el.focus()),

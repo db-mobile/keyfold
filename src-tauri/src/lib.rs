@@ -1226,6 +1226,7 @@ pub fn run() {
             profiles::profile_delete,
             profiles::profile_move,
             profiles::profile_duplicate,
+            profiles::profile_test,
             profiles::profile_clear_index,
             profiles::indexes_orphans,
             profiles::index_orphan_clear,

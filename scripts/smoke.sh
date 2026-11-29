@@ -3,7 +3,7 @@
 # let its `KEYFOLD_AUTO*` hooks drive it, and check the backend log for
 # what should have happened. Four runs:
 #
-#   profile  store a connection, connect, scan, disconnect, list, delete
+#   profile  test a connection, store it, connect, scan, disconnect, list, delete
 #   switch   connect by URL, scan, switch to another database, scan
 #   tunnel   the stored connection again, through an SSH bastion with a key
 #            that needs its passphrase: the host key is accepted and the
@@ -171,6 +171,8 @@ isolated() {
 run profile "autoprofile deleted, 0 left" KEYFOLD_AUTOPROFILE="$URL"
 isolated profile
 expect profile "frontend loaded"
+expect profile "autoprofile test "
+expect profile ", $KEYS_DB0 keys"
 expect profile "stored connection saved"
 expect profile "autoprofile connected smoke test db 0 $KEYS_DB0 keys"
 expect profile "stored connection deleted"
@@ -210,6 +212,7 @@ if start_bastion; then
   isolated tunnel
   expect tunnel "the smoke run trusts the SSH host key of 127.0.0.1:${SSH_PORT}"
   expect tunnel "autoanswer Passphrase for $WORK/id_ed25519_pass"
+  expect tunnel "autoprofile test "
   expect tunnel "ssh login"
   expect tunnel "autoprofile connected smoke test db 0 $KEYS_DB0 keys"
   expect tunnel "autoprofile deleted, 0 left"

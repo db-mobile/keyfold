@@ -113,6 +113,19 @@ export interface SshSettings {
   jump: string | null;
 }
 
+/// What answered a connection test.
+export interface TestResult {
+  server: string;
+  version: string;
+  mode: string;
+  role: string;
+  protocol: number;
+  dbsize: number | null;
+  replicas: number;
+  /// Until the connection stood.
+  millis: number;
+}
+
 /// An SSH host whose key the user accepted.
 export interface TrustedHost {
   host: string;
@@ -648,6 +661,10 @@ export const api = {
   /// The backend stopped waiting for the question with this id.
   onConnectPromptClosed: (handler: (id: number) => void): Promise<UnlistenFn> => listen<number>("connect:prompt-closed", (e) => handler(e.payload)),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),
+  /// Try what the editor holds without saving it; the secrets follow the
+  /// same rule as `profileSave` (null: the keychain's, "": none).
+  profileTest: (profile: ProfileInput, password: string | null, sshSecret: string | null = null, sentinelSecret: string | null = null) =>
+    invoke<TestResult>("profile_test", { profile, password, sshSecret, sentinelSecret }),
   /// A copy with a new name, directly after the original; its secrets are
   /// copied in the keychain.
   profileDuplicate: (id: string) => invoke<Omit<StoredProfile, "indexBytes">>("profile_duplicate", { id }),

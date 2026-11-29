@@ -173,6 +173,10 @@ function Editor(props: EditorProps) {
       onEnter={m.save}
       footer={
         <>
+          <button class="btn" type="button" onClick={m.test} disabled={m.busy()} title="Connect with these settings without saving them, and say who answered">
+            {m.testLabel()}
+          </button>
+          <span class="spacer" />
           <button class="btn" type="button" onClick={props.onClose} disabled={m.busy()}>
             Cancel
           </button>
@@ -437,6 +441,12 @@ function Editor(props: EditorProps) {
             </Select>
           </label>
         </div>
+        <Show when={m.tested()}>
+          <p class="test-result" role="status">
+            <Icon name="check" />
+            <span>{m.tested()}</span>
+          </p>
+        </Show>
         <Show when={m.error()}>
           <p class="error-text" role="alert">
             {m.error()}

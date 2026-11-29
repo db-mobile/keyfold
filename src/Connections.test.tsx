@@ -355,6 +355,53 @@ describe("the editor", () => {
     expect(field(again, "Primary name")).toHaveValue("orders");
   });
 
+  it("tests what the fields hold without saving, and says who answered", async () => {
+    const { api, user } = manager([storedProfile({ id: "a", name: "Alpha", passwordSaved: true })]);
+    api.profileTest
+      .mockResolvedValueOnce({ server: "valkey", version: "9.1.2", mode: "standalone", role: "master", protocol: 3, dbsize: 3204118, replicas: 1, millis: 14 })
+      .mockRejectedValueOnce("server replied WRONGPASS: invalid username-password pair");
+    await user.click(within(await openMenu(user, "Alpha")).getByRole("menuitem", { name: "Edit…" }));
+    const dialog = await editor();
+    await user.clear(field(dialog, "Host"));
+    await user.type(field(dialog, "Host"), "other.internal");
+    await user.click(within(dialog).getByRole("button", { name: "Test" }));
+    expect(await within(dialog).findByRole("status")).toHaveTextContent("Valkey 9.1.2, standalone primary, 3,204,118 keys, 1 replica, 14 ms");
+    // the unsaved host, and the stored password left to the backend
+    const [input, password, sshSecret, sentinelSecret] = api.profileTest.mock.calls[0];
+    expect([input.id, input.host, password, sshSecret, sentinelSecret]).toEqual(["a", "other.internal", null, null, null]);
+    expect(api.profileSave).not.toHaveBeenCalled();
+
+    // a change makes the result stale; a typed password is what the next test uses
+    await user.type(field(dialog, "Password"), "guess");
+    await user.type(field(dialog, "Username"), "app");
+    expect(within(dialog).queryByRole("status")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Test" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("WRONGPASS");
+    expect(api.profileTest.mock.calls[1][1]).toBe("guess");
+    expect(within(dialog).queryByRole("status")).not.toBeInTheDocument();
+    // the editor is still open and nothing was stored
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeEnabled();
+    expect(api.profileSave).not.toHaveBeenCalled();
+  });
+
+  it("asks about an unknown SSH host key during a test and tries again", async () => {
+    const { api, user } = manager();
+    const key = { host: "bastion.example", port: 22, fingerprint: "SHA256:abcdef", openssh: "ssh-ed25519 AAAA" };
+    api.sshTrust.mockResolvedValue(undefined);
+    api.profileTest
+      .mockRejectedValueOnce(`ssh-host-key-unknown ${JSON.stringify(key)}`)
+      .mockResolvedValueOnce({ server: "redis", version: "8.0.1", mode: "cluster", role: "master", protocol: 3, dbsize: null, replicas: 0, millis: 230 });
+    await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
+    const dialog = await editor();
+    await user.click(within(dialog).getByRole("button", { name: "Test" }));
+    const question = await screen.findByRole("alertdialog");
+    expect(question).toHaveTextContent("SHA256:abcdef");
+    await user.click(within(question).getByRole("button", { name: "Trust and connect" }));
+    expect(await within(dialog).findByRole("status")).toHaveTextContent("Redis 8.0.1, cluster primary, 230 ms");
+    expect(api.sshTrust).toHaveBeenCalledExactlyOnceWith(key);
+    expect(api.profileTest).toHaveBeenCalledTimes(2);
+  });
+
   it("fills a path from the file dialog and leaves it alone when the dialog is closed", async () => {
     const { api, user } = manager();
     api.chooseFile.mockResolvedValueOnce("/etc/ssl/private-ca.pem").mockResolvedValueOnce(null).mockResolvedValueOnce("/home/me/.ssh/id_work");

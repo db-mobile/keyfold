@@ -169,6 +169,17 @@ and opens the editor on it. The copy has an id of its own, so no index,
 and its secrets are copied in the keychain entry by entry; one that could
 not be copied is asked for at the first connect.
 
+"Test" in the editor (`profile_test`) connects with what the fields hold,
+saved or not, the way a session would: through the tunnel and the
+sentinels, with TLS, and with the questions of a login. It asks the server
+who it is (`capability::probe`) and disconnects; nothing is stored and no
+index is opened. The secrets follow the fields as a save would: what was
+typed, none for one that is being removed, else the keychain's. The
+answer is one line in the editor (server and version, mode and role, key
+count, replicas, time to connect) until a field changes. An unknown SSH
+host key is asked about as at a connect (`src/hostKeyModel.ts`, shared
+with the app model).
+
 Index folders that belong to no stored connection (a connect by URL leaves
 one per server and database) are listed below the URL field as "Other
 indexes" with their size and a "Clear index" action (`indexes_orphans`,

@@ -695,6 +695,120 @@ pub struct ProfileInput {
     ssh: Option<StoredSsh>,
 }
 
+/// The stored form of what the editor holds: the id and the "a secret is
+/// in the keychain" flags of the connection it edits, or a new id.
+fn stored_from(profile: ProfileInput, existing: Option<&StoredProfile>) -> Result<StoredProfile, String> {
+    StoredProfile {
+        id: existing.map_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string(), |e| e.id.clone()),
+        name: profile.name,
+        group: profile.group,
+        host: profile.host,
+        port: profile.port,
+        socket: profile.socket,
+        sentinel: profile.sentinel,
+        sentinel_secret_saved: existing.is_some_and(|e| e.sentinel_secret_saved),
+        db: profile.db,
+        username: profile.username,
+        tls: profile.tls,
+        tls_insecure: profile.tls_insecure,
+        tls_files: profile.tls_files,
+        tag: profile.tag,
+        scan_profile: profile.scan_profile.filter(|p| !p.is_empty()),
+        scan_target: profile.scan_target,
+        ephemeral_index: profile.ephemeral_index,
+        index_mode: profile.index_mode.filter(|m| !m.is_empty()),
+        password_saved: existing.is_some_and(|e| e.password_saved),
+        ssh: profile.ssh,
+        ssh_secret_saved: existing.is_some_and(|e| e.ssh_secret_saved),
+    }
+    .validated()
+}
+
+/// What answered a connection test.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestResult {
+    server: String,
+    version: String,
+    mode: String,
+    role: String,
+    protocol: u8,
+    dbsize: Option<u64>,
+    replicas: usize,
+    /// Until the connection stood, logins of a tunnel included.
+    millis: u64,
+}
+
+/// A secret for a test: what was typed, nothing when the user is removing
+/// it, else what the keychain holds for the stored connection. One that is
+/// missing there is asked for by the login, as at a connect.
+fn secret_for_test(typed: Option<String>, saved: bool, account: &str) -> Result<Option<String>, String> {
+    match typed {
+        Some(s) if s.is_empty() => Ok(None),
+        Some(s) => Ok(Some(s)),
+        None if saved => secrets::get(account),
+        None => Ok(None),
+    }
+}
+
+/// Try the connection the editor holds, saved or not: connect as a session
+/// would (tunnel, sentinels, TLS, the questions of a login), ask the server
+/// who it is, and disconnect. Nothing is stored and no index is opened.
+/// The secrets follow the editor's fields the way a save would.
+#[tauri::command]
+pub async fn profile_test(
+    app: AppHandle,
+    store: State<'_, Arc<ProfileStore>>,
+    profile: ProfileInput,
+    password: Option<String>,
+    ssh_secret: Option<String>,
+    sentinel_secret: Option<String>,
+) -> Result<TestResult, String> {
+    let known_hosts = known_hosts_file(&app)?;
+    let store = Arc::clone(&store);
+    let profile = blocking(move || {
+        let existing = match &profile.id {
+            Some(id) => Some(store.get(id)?.ok_or_else(|| format!("no stored connection {id}"))?),
+            None => None,
+        };
+        let stored = stored_from(profile, existing.as_ref())?;
+        let password = secret_for_test(password, stored.password_saved, &stored.id)?;
+        let ssh_secret = secret_for_test(ssh_secret, stored.ssh_secret_saved, &secrets::ssh_account(&stored.id))?;
+        let sentinel_secret = secret_for_test(
+            sentinel_secret,
+            stored.sentinel_secret_saved,
+            &secrets::sentinel_account(&stored.id),
+        )?;
+        let mut profile = stored.to_profile_with(password, ssh_secret, Some(known_hosts))?;
+        if let Some(s) = &mut profile.sentinel {
+            s.password = sentinel_secret;
+        }
+        Ok(profile)
+    })
+    .await?;
+    let mut manager = keyfold_core::ConnectionManager::new(profile.clone());
+    if let Some(prompter) = crate::prompts::prompter() {
+        manager = manager.with_prompter(prompter);
+    }
+    let started = std::time::Instant::now();
+    let mut conn = manager.connect().await.map_err(crate::session::connect_error)?;
+    let millis = started.elapsed().as_millis() as u64;
+    let caps = keyfold_core::capability::probe(&mut conn, profile.db)
+        .await
+        .map_err(|e| e.to_string())?;
+    tracing::info!(name = %profile.name, server = %caps.server, version = %caps.version, millis, "connection test");
+    Ok(TestResult {
+        server: caps.server.to_string(),
+        version: caps.version.clone(),
+        mode: caps.mode.clone(),
+        role: caps.role.clone(),
+        protocol: caps.protocol,
+        dbsize: caps.dbsize,
+        replicas: caps.replicas.len(),
+        millis,
+    })
+}
+
 /// Create or change a stored connection. `password`: `None` keeps what
 /// the keychain has, an empty string removes it, anything else replaces
 /// it. The keychain is written first; when it refuses, nothing is saved.
@@ -729,32 +843,7 @@ pub async fn profile_save(
         if moved && open {
             return Err("disconnect before you change the address".into());
         }
-        let mut stored = StoredProfile {
-            id: existing
-                .as_ref()
-                .map_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string(), |e| e.id.clone()),
-            name: profile.name,
-            group: profile.group,
-            host: profile.host,
-            port: profile.port,
-            socket: profile.socket,
-            sentinel: profile.sentinel,
-            sentinel_secret_saved: existing.as_ref().is_some_and(|e| e.sentinel_secret_saved),
-            db: profile.db,
-            username: profile.username,
-            tls: profile.tls,
-            tls_insecure: profile.tls_insecure,
-            tls_files: profile.tls_files,
-            tag: profile.tag,
-            scan_profile: profile.scan_profile.filter(|p| !p.is_empty()),
-            scan_target: profile.scan_target,
-            ephemeral_index: profile.ephemeral_index,
-            index_mode: profile.index_mode.filter(|m| !m.is_empty()),
-            password_saved: existing.as_ref().is_some_and(|e| e.password_saved),
-            ssh: profile.ssh,
-            ssh_secret_saved: existing.as_ref().is_some_and(|e| e.ssh_secret_saved),
-        }
-        .validated()?;
+        let mut stored = stored_from(profile, existing.as_ref())?;
         match password.as_deref() {
             None => {}
             Some("") => {
@@ -1490,6 +1579,14 @@ mod tests {
         let order: Vec<String> = store.list().unwrap().into_iter().map(|p| p.id).collect();
         assert_eq!(order, ["a", "a2", "b", "c", "z"]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_test_takes_what_was_typed_and_never_a_secret_being_removed() {
+        // nothing in these cases reaches the keychain
+        assert_eq!(secret_for_test(Some("typed".into()), true, "x").unwrap().as_deref(), Some("typed"));
+        assert_eq!(secret_for_test(Some(String::new()), true, "x").unwrap(), None);
+        assert_eq!(secret_for_test(None, false, "x").unwrap(), None);
     }
 
     #[test]
