@@ -52,10 +52,14 @@ that left it open and what it would take.
   since 2026-11-29. Still open: drag and drop, folders as objects that can
   be collapsed or renamed in one place, moving a connection past another
   group's section (it changes groups in the editor).
-- Stored connections can be duplicated and the editor can test a
-  connection since 2026-11-29. Still open: no import or export. The test
-  command with a real server is covered by the smoke run only, and only
-  for Valkey 9 (the image the smoke test uses).
+- Stored connections can be duplicated, tested from the editor, exported
+  and imported since 2026-11-29. Still open: import from other clients
+  (RedisInsight, Another Redis Desktop Manager); an export that carries
+  secrets under a passphrase; choosing several connections for one
+  export. The test command with a real server is covered by the smoke run
+  only, and only for Valkey 9 (the image the smoke test uses). The export
+  and import commands are tested up to the file; the dialogs that pick it
+  open on the desktop and were not clicked.
 - Global settings: fold thresholds (step four), auto-index threshold
   (currently 20M keys in `session.rs`).
 

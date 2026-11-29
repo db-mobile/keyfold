@@ -83,6 +83,12 @@ Most key browsers load pages of `SCAN` results into the window and stop being us
 - **TLS** with the system's trust store or your own CA file, and a client certificate for servers that ask for one.
 - **SSH tunnels.** A connection can go through a bastion host, with the SSH agent, a key file (and its certificate), a password or the server's own questions (one-time codes). A passphrase or password you do not want stored is asked for when you connect. Aliases and `ProxyJump` chains from `~/.ssh/config` work as they do in `ssh`. Cluster nodes and replicas are reached through the same tunnel, and the bastion's host key is shown before it is trusted.
 
+### Connections
+
+- **Stored connections** in named groups, in the order you give them, with a "Test" button that says who answered before anything is saved.
+- **Duplicate** a connection, secrets included, to make its staging twin.
+- **Export and import** as a JSON file without passwords, to move to another machine or hand a teammate the list.
+
 ### Look and feel
 
 - A clean GNOME-style interface with light, dark and system themes and nine accent colours.

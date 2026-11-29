@@ -6,6 +6,7 @@ import { createSignal, onMount } from "solid-js";
 import { api, fmtBytes, fmtCount, type IndexMode, type OrphanIndex, type ProfileInput, type ScanProfile, type ScanTarget, type SentinelSettings, type SshSettings, type StoredProfile, type TestResult } from "./api";
 import { ask } from "./dialogModel";
 import { trusting } from "./hostKeyModel";
+import { toast } from "./ui/toastModel";
 
 export type Draft = ProfileInput & { passwordSaved: boolean; sshSecretSaved: boolean; sentinelSecretSaved: boolean };
 export type SavedProfile = Omit<StoredProfile, "indexBytes">;
@@ -132,6 +133,39 @@ export function createConnectionsModel(props: ConnectionsProps) {
     if (refocus) queueMicrotask(() => rows.get(p.id)?.focus());
   };
 
+  const count = (n: number) => `${n} ${n === 1 ? "connection" : "connections"}`;
+
+  /// Write connections to a file the user picks. The file holds no secret.
+  const exportTo = async (ids: string[] | null) => {
+    if (busy()) return;
+    try {
+      const path = await api.profilesExport(ids);
+      if (path !== null) toast(`Exported ${count(ids?.length ?? profiles().length)} to ${path}, without passwords`, "success");
+    } catch (e) {
+      setListError(String(e));
+    }
+  };
+
+  /// Add the connections of a file the user picks. What the file holds
+  /// and this version cannot use stays on screen with the reason.
+  const importFrom = async () => {
+    if (busy()) return;
+    try {
+      const report = await api.profilesImport();
+      if (report === null) return;
+      await reload();
+      if (report.added > 0) toast(`Imported ${count(report.added)}; their passwords are asked for or entered in the editor`, "success");
+      if (report.skipped.length > 0) {
+        const left = report.skipped.map((s) => `${s.name} (${s.reason})`).join("; ");
+        setListError(`${report.added === 0 ? "Nothing was imported" : `Not imported: ${count(report.skipped.length)}`} from ${report.path}: ${left}`);
+      } else if (report.added === 0) {
+        setListError(`${report.path} holds no connections.`);
+      }
+    } catch (e) {
+      setListError(String(e));
+    }
+  };
+
   const connect = async (p: Pick<StoredProfile, "id">) => {
     if (busy()) return;
     setBusy(p.id);
@@ -200,6 +234,10 @@ export function createConnectionsModel(props: ConnectionsProps) {
     connecting: (p: StoredProfile) => busy() === p.id,
     connect: (p: StoredProfile) => void connect(p),
     remove: (p: StoredProfile) => void remove(p),
+    none: () => profiles().length === 0,
+    exportAll: () => void exportTo(null),
+    exportOne: (p: StoredProfile) => void exportTo([p.id]),
+    importFile: () => void importFrom(),
     /// The copy exists at once; the editor opens on it for what should differ.
     duplicate: (p: StoredProfile) =>
       void change(

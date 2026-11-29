@@ -363,7 +363,12 @@ impl StoredProfile {
         if self.db < 0 {
             return Err(format!("no database {}", self.db));
         }
-        Tag::parse(&self.tag).ok_or_else(|| format!("unknown tag {:?}", self.tag))?;
+        // "production" and "Prod" are understood, and stored as the one
+        // spelling the list's badge and the header know
+        self.tag = Tag::parse(&self.tag)
+            .ok_or_else(|| format!("unknown tag {:?}", self.tag))?
+            .as_str()
+            .to_string();
         if let Some(p) = &self.scan_profile {
             ScanProfile::parse(p).ok_or_else(|| format!("unknown scan profile {p:?}"))?;
         }
@@ -556,6 +561,14 @@ impl ProfileStore {
         Ok(true)
     }
 
+    /// Add profiles at the end, in order.
+    pub fn append(&self, profiles: Vec<StoredProfile>) -> Result<(), String> {
+        let _guard = self.lock.lock().map_err(|_| "profile store poisoned")?;
+        let mut all = self.read()?;
+        all.extend(profiles);
+        self.write(all)
+    }
+
     /// Insert a new profile directly after the one with id `after`, or at
     /// the end when that one is gone.
     pub fn insert_after(&self, after: &str, profile: StoredProfile) -> Result<(), String> {
@@ -665,10 +678,13 @@ pub async fn profiles_list(app: AppHandle, store: State<'_, Arc<ProfileStore>>) 
     .await
 }
 
-/// What the editor sends: a profile without an id is a new one.
-#[derive(Debug, Clone, Deserialize)]
+/// What the editor sends: a profile without an id is a new one. It is
+/// also an entry of an export file: everything the editor shows, and so
+/// no secret and nothing that says one is stored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
     name: String,
     #[serde(default)]
@@ -1016,6 +1032,213 @@ pub async fn index_orphan_clear(
     blocking(move || {
         let stored: Vec<String> = store.list()?.into_iter().map(|p| p.id).collect();
         remove_orphan_index(&cache_dir, &stored, &name)
+    })
+    .await
+}
+
+/// The format number of an export file; a file with a higher one was
+/// written by a newer version and is not guessed at.
+const EXPORT_VERSION: u32 = 1;
+
+/// An export file. The entries are read one by one, so that one this
+/// version cannot use does not keep the others out.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportFile {
+    keyfold_connections: u32,
+    connections: Vec<serde_json::Value>,
+}
+
+impl From<&StoredProfile> for ProfileInput {
+    /// What an export holds of a stored connection: no id, and by the
+    /// shape of the type no secret and no keychain flag.
+    fn from(p: &StoredProfile) -> ProfileInput {
+        ProfileInput {
+            id: None,
+            name: p.name.clone(),
+            group: p.group.clone(),
+            host: p.host.clone(),
+            port: p.port,
+            socket: p.socket.clone(),
+            sentinel: p.sentinel.clone(),
+            db: p.db,
+            username: p.username.clone(),
+            tls: p.tls,
+            tls_insecure: p.tls_insecure,
+            tls_files: p.tls_files.clone(),
+            tag: p.tag.clone(),
+            scan_profile: p.scan_profile.clone(),
+            scan_target: p.scan_target.clone(),
+            ephemeral_index: p.ephemeral_index,
+            index_mode: p.index_mode.clone(),
+            ssh: p.ssh.clone(),
+        }
+    }
+}
+
+/// The text of an export file for these connections.
+fn export_text(profiles: &[StoredProfile]) -> Result<String, String> {
+    let connections = profiles
+        .iter()
+        .map(|p| serde_json::to_value(ProfileInput::from(p)).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    serde_json::to_string_pretty(&ExportFile {
+        keyfold_connections: EXPORT_VERSION,
+        connections,
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// An entry of an import file that was left out, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Skipped {
+    name: String,
+    reason: String,
+}
+
+/// The connections of an export file, each under a new id and with no
+/// secret stored. `taken` are the names in use: an imported connection
+/// whose name is one of them is marked "(imported)", so the two can be
+/// told apart. An entry that cannot be used is skipped with the reason.
+fn import_text(text: &str, taken: &[String]) -> Result<(Vec<StoredProfile>, Vec<Skipped>), String> {
+    let file: ExportFile = serde_json::from_str(text).map_err(|e| format!("not a file of Keyfold connections: {e}"))?;
+    if file.keyfold_connections > EXPORT_VERSION {
+        return Err(format!(
+            "the file was written by a newer version of the app (format {})",
+            file.keyfold_connections
+        ));
+    }
+    let mut taken: Vec<String> = taken.to_vec();
+    let mut added = Vec::new();
+    let mut skipped = Vec::new();
+    for (i, entry) in file.connections.into_iter().enumerate() {
+        let name = entry
+            .get("name")
+            .and_then(|n| n.as_str())
+            .map_or_else(|| format!("entry {}", i + 1), str::to_string);
+        let parsed = serde_json::from_value::<ProfileInput>(entry)
+            .map_err(|e| e.to_string())
+            // an id in the file names nothing here: every import is a new connection
+            .and_then(|input| stored_from(ProfileInput { id: None, ..input }, None));
+        match parsed {
+            Ok(mut profile) => {
+                if taken.contains(&profile.name) {
+                    let base = format!("{} (imported)", profile.name);
+                    profile.name = std::iter::once(base.clone())
+                        .chain((2..).map(|n| format!("{base} {n}")))
+                        .find(|candidate| !taken.contains(candidate))
+                        .expect("the numbers do not run out");
+                }
+                taken.push(profile.name.clone());
+                added.push(profile);
+            }
+            Err(reason) => skipped.push(Skipped { name, reason }),
+        }
+    }
+    Ok((added, skipped))
+}
+
+/// Write an export of `profiles` to `path`, readable by the user alone:
+/// it names hosts, users and key files.
+fn export_to(path: &Path, profiles: &[StoredProfile]) -> Result<(), String> {
+    let text = export_text(profiles)?;
+    let fail = |e: std::io::Error| format!("could not write {}: {e}", path.display());
+    keyfold_core::private::create_file(path).map_err(fail)?;
+    std::fs::write(path, text).map_err(fail)
+}
+
+/// What an import did.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+    /// The file that was read.
+    path: String,
+    added: usize,
+    skipped: Vec<Skipped>,
+}
+
+/// Read an export file into the store. Stored connections are never
+/// changed: everything in the file is added at the end.
+fn import_from(path: &Path, store: &ProfileStore) -> Result<ImportReport, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    let taken: Vec<String> = store.list()?.into_iter().map(|p| p.name).collect();
+    let (added, skipped) = import_text(&text, &taken)?;
+    let count = added.len();
+    if count > 0 {
+        store.append(added)?;
+    }
+    Ok(ImportReport {
+        path: path.to_string_lossy().into_owned(),
+        added: count,
+        skipped,
+    })
+}
+
+/// Ask where to save and export stored connections there: those named by
+/// `ids`, or all. The file holds no secret. `None`: the dialog was closed.
+#[tauri::command]
+pub async fn profiles_export(
+    app: AppHandle,
+    store: State<'_, Arc<ProfileStore>>,
+    ids: Option<Vec<String>>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let store = Arc::clone(&store);
+    let profiles = blocking(move || {
+        let all = store.list()?;
+        Ok(match ids {
+            Some(ids) => all.into_iter().filter(|p| ids.contains(&p.id)).collect::<Vec<_>>(),
+            None => all,
+        })
+    })
+    .await?;
+    if profiles.is_empty() {
+        return Err("there is no connection to export".into());
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Export connections")
+        .set_file_name("keyfold-connections.json")
+        .add_filter("Keyfold connections", &["json"])
+        .save_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let Some(picked) = rx.await.map_err(|_| "the file dialog went away".to_string())? else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    blocking(move || {
+        export_to(&path, &profiles)?;
+        tracing::info!(path = %path.display(), count = profiles.len(), "connections exported");
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+/// Ask for an export file and add its connections. `None`: the dialog was
+/// closed.
+#[tauri::command]
+pub async fn profiles_import(app: AppHandle, store: State<'_, Arc<ProfileStore>>) -> Result<Option<ImportReport>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Import connections")
+        .add_filter("Keyfold connections", &["json"])
+        .pick_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let Some(picked) = rx.await.map_err(|_| "the file dialog went away".to_string())? else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    let store = Arc::clone(&store);
+    blocking(move || {
+        let report = import_from(&path, &store)?;
+        tracing::info!(path = %path.display(), added = report.added, skipped = report.skipped.len(), "connections imported");
+        Ok(Some(report))
     })
     .await
 }
@@ -1587,6 +1810,109 @@ mod tests {
         assert_eq!(secret_for_test(Some("typed".into()), true, "x").unwrap().as_deref(), Some("typed"));
         assert_eq!(secret_for_test(Some(String::new()), true, "x").unwrap(), None);
         assert_eq!(secret_for_test(None, false, "x").unwrap(), None);
+    }
+
+    #[test]
+    fn an_export_holds_what_the_editor_shows_and_no_more() {
+        let stored = StoredProfile {
+            group: Some("Shop".into()),
+            password_saved: true,
+            ssh_secret_saved: true,
+            sentinel_secret_saved: true,
+            ssh: Some(StoredSsh {
+                host: "bastion".into(),
+                port: None,
+                user: "ops".into(),
+                auth: "key".into(),
+                key_path: Some("~/.ssh/id_work".into()),
+                cert_path: None,
+                use_config: true,
+                jump: Some("gate".into()),
+            }),
+            ..sample("6f1c0c0e-0000-4000-8000-000000000001", "orders")
+        };
+        let text = export_text(std::slice::from_ref(&stored)).unwrap();
+        for absent in ["6f1c0c0e", "\"id\"", "Saved", "password", "secret"] {
+            assert!(!text.contains(absent), "{absent} in {text}");
+        }
+        assert!(
+            text.contains("\"keyfoldConnections\": 1") && text.contains("~/.ssh/id_work"),
+            "{text}"
+        );
+
+        // and comes back as the same connection under a new id, with nothing stored for it
+        let (added, skipped) = import_text(&text, &[]).unwrap();
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let back = &added[0];
+        assert!(uuid::Uuid::parse_str(&back.id).is_ok() && back.id != stored.id);
+        assert!(!back.password_saved && !back.ssh_secret_saved && !back.sentinel_secret_saved);
+        let same = StoredProfile {
+            id: stored.id.clone(),
+            password_saved: true,
+            ssh_secret_saved: true,
+            ..back.clone()
+        };
+        assert_eq!(same, stored.validated().unwrap());
+    }
+
+    #[test]
+    fn an_import_adds_what_it_can_use_and_says_what_it_left_out() {
+        let good = |name: &str| serde_json::to_value(ProfileInput::from(&sample("x", name))).unwrap();
+        let mut bad_tag = good("broken");
+        bad_tag["tag"] = "qa".into();
+        // a spelling a person might write by hand is taken, and normalised
+        let mut by_hand = good("orders");
+        by_hand["tag"] = "Production".into();
+        let mut with_id = good("stock");
+        with_id["id"] = "6f1c0c0e-0000-4000-8000-000000000001".into();
+        let file = serde_json::json!({
+            "keyfoldConnections": 1,
+            "connections": [by_hand, bad_tag, with_id, good("orders"), {"host": "h"}],
+        })
+        .to_string();
+        let (added, skipped) = import_text(&file, &["orders".into(), "orders (imported)".into()]).unwrap();
+        let names: Vec<&str> = added.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["orders (imported) 2", "stock", "orders (imported) 3"]);
+        assert_eq!(added[0].tag, "prod");
+        assert_ne!(
+            added[1].id, "6f1c0c0e-0000-4000-8000-000000000001",
+            "an id in the file is not taken over"
+        );
+        assert_eq!(skipped.len(), 2, "{skipped:?}");
+        assert_eq!(skipped[0].name, "broken");
+        assert!(skipped[0].reason.contains("qa"), "{skipped:?}");
+        assert_eq!(skipped[1].name, "entry 5");
+
+        // a newer format and a file of something else are refused whole
+        let newer = serde_json::json!({ "keyfoldConnections": 2, "connections": [] }).to_string();
+        assert!(import_text(&newer, &[]).unwrap_err().contains("newer version"));
+        assert!(import_text(r#"{"version":1,"profiles":[]}"#, &[]).is_err());
+        assert!(import_text("not json", &[]).is_err());
+    }
+
+    #[test]
+    fn an_export_file_is_private_and_an_import_never_touches_what_is_stored() {
+        let (store, dir) = temp_store("export");
+        store.upsert(sample("a", "orders")).unwrap();
+        store.upsert(sample("b", "stock")).unwrap();
+        let file = dir.join("out").join("connections.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        export_to(&file, &store.list().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let report = import_from(&file, &store).unwrap();
+        assert_eq!((report.added, report.skipped.len()), (2, 0));
+        let all = store.list().unwrap();
+        let names: Vec<&str> = all.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["orders", "stock", "orders (imported)", "stock (imported)"]);
+        assert_eq!((all[0].id.as_str(), all[1].id.as_str()), ("a", "b"));
+        assert!(all[0].password_saved && !all[2].password_saved);
+        assert!(import_from(&dir.join("no-such-file.json"), &store).is_err());
+        assert_eq!(store.list().unwrap().len(), 4);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

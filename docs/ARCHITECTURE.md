@@ -180,6 +180,23 @@ count, replicas, time to connect) until a field changes. An unknown SSH
 host key is asked about as at a connect (`src/hostKeyModel.ts`, shared
 with the app model).
 
+Connections are exported to a file and imported from one (the menu beside
+"New connection", and "Export…" on a connection). The file is
+`{ "keyfoldConnections": 1, "connections": [...] }`, each entry what the
+editor shows of a connection (`ProfileInput`): no id, no password or
+passphrase, nothing that says one is stored. Paths of key and certificate
+files are exported as written. An import adds every usable entry at the
+end under a new id and never changes a stored connection; a name that is
+in use gets "(imported)"; an entry this version cannot use is skipped and
+named with the reason, and a file with a higher format number is refused
+whole. Secrets are entered again in the editor or asked for at the first
+connect. The backend opens the save and open dialogs
+(`profiles_export`, `profiles_import`) and writes the file readable by
+the user alone, so the webview handles no path and no file.
+
+An environment written as "production" or "Stage" (by hand, in an import
+file) is understood and stored as `prod` or `staging`.
+
 Index folders that belong to no stored connection (a connect by URL leaves
 one per server and database) are listed below the URL field as "Other
 indexes" with their size and a "Clear index" action (`indexes_orphans`,

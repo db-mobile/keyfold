@@ -113,6 +113,14 @@ export interface SshSettings {
   jump: string | null;
 }
 
+/// What an import did.
+export interface ImportReport {
+  path: string;
+  added: number;
+  /// Entries of the file that were left out, and why.
+  skipped: { name: string; reason: string }[];
+}
+
 /// What answered a connection test.
 export interface TestResult {
   server: string;
@@ -661,6 +669,11 @@ export const api = {
   /// The backend stopped waiting for the question with this id.
   onConnectPromptClosed: (handler: (id: number) => void): Promise<UnlistenFn> => listen<number>("connect:prompt-closed", (e) => handler(e.payload)),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),
+  /// Ask where to save and write these connections (all when `ids` is
+  /// null) without any secret; the path, or `null` when the dialog was closed.
+  profilesExport: (ids: string[] | null) => invoke<string | null>("profiles_export", { ids }),
+  /// Ask for an export file and add its connections; `null` when the dialog was closed.
+  profilesImport: () => invoke<ImportReport | null>("profiles_import"),
   /// Try what the editor holds without saving it; the secrets follow the
   /// same rule as `profileSave` (null: the keychain's, "": none).
   profileTest: (profile: ProfileInput, password: string | null, sshSecret: string | null = null, sentinelSecret: string | null = null) =>

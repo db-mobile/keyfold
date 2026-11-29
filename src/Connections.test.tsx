@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { OrphanIndex, ProfileInput, StoredProfile } from "./api";
 import Connections from "./Connections";
 import DialogHost from "./dialog";
+import ToastHost from "./ui/Toast";
 import { fakeApi } from "./test/fakeApi";
 import { storedProfile } from "./test/fixtures";
 
@@ -65,6 +66,7 @@ function manager(initial: StoredProfile[] = [], orphans: OrphanIndex[] = []) {
     <>
       <Connections onConnect={onConnect} onConnectProfile={onConnectProfile} error={null} onPreferences={onPreferences} />
       <DialogHost />
+      <ToastHost />
     </>
   ));
   return { api, user, onConnect, onConnectProfile, onPreferences };
@@ -164,6 +166,56 @@ describe("groups and order", () => {
     expect(api.profileSave.mock.calls[0][0].group).toBe("Shop");
     await waitFor(() => expect(names(screen.getByRole("list", { name: "Shop" }))).toEqual(["Xenon", "Ytterbium", "Beta"]));
     expect(names(screen.getByRole("list", { name: "Stored connections" }))).toEqual(["Alpha"]);
+  });
+});
+
+describe("export and import", () => {
+  const headerMenu = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole("button", { name: "Import and export" }));
+    return screen.getByRole("menu");
+  };
+
+  it("exports one connection or all of them, and nothing while there is none", async () => {
+    const { api, user } = manager([storedProfile({ id: "a", name: "Alpha" }), storedProfile({ id: "b", name: "Beta" })]);
+    api.profilesExport.mockResolvedValueOnce("/home/me/keyfold-connections.json").mockResolvedValueOnce(null);
+    await screen.findByRole("list", { name: "Stored connections" });
+    await user.click(within(await headerMenu(user)).getByRole("menuitem", { name: "Export all…" }));
+    expect(api.profilesExport).toHaveBeenLastCalledWith(null);
+    expect(await screen.findByText(/^Exported 2 connections to \/home\/me\/keyfold-connections\.json, without passwords/)).toBeInTheDocument();
+
+    // one connection; the dialog is closed this time, and nothing is said
+    await user.click(within(await openMenu(user, "Beta")).getByRole("menuitem", { name: "Export…" }));
+    expect(api.profilesExport).toHaveBeenLastCalledWith(["b"]);
+    expect(screen.queryByText(/^Exported 1 connection /)).not.toBeInTheDocument();
+  });
+
+  it("offers no export of an empty list", async () => {
+    const { user } = manager();
+    expect(within(await headerMenu(user)).getByRole("menuitem", { name: "Export all…" })).toBeDisabled();
+    expect(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Import…" })).toBeEnabled();
+  });
+
+  it("lists what an import added and keeps what it left out on screen", async () => {
+    const { api, user } = manager([storedProfile({ id: "a", name: "Alpha" })]);
+    // what the backend holds once the file is read
+    api.profilesList.mockImplementation(() => Promise.resolve([storedProfile({ id: "a", name: "Alpha" }), storedProfile({ id: "n", name: "Orders", group: "Shop" })]));
+    api.profilesImport.mockResolvedValueOnce({ path: "/tmp/team.json", added: 1, skipped: [{ name: "Legacy", reason: "unknown tag \"qa\"" }] }).mockResolvedValueOnce(null);
+    await user.click(within(await headerMenu(user)).getByRole("menuitem", { name: "Import…" }));
+    expect(await screen.findByRole("list", { name: "Shop" })).toHaveTextContent("Orders");
+    expect(await screen.findByText(/^Imported 1 connection;/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent('Not imported: 1 connection from /tmp/team.json: Legacy (unknown tag "qa")');
+
+    // a closed dialog changes nothing, not even the message
+    await user.click(within(await headerMenu(user)).getByRole("menuitem", { name: "Import…" }));
+    await waitFor(() => expect(api.profilesImport).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("alert")).toHaveTextContent("Legacy");
+  });
+
+  it("says why a file could not be imported", async () => {
+    const { api, user } = manager();
+    api.profilesImport.mockRejectedValueOnce("the file was written by a newer version of the app (format 2)");
+    await user.click(within(await headerMenu(user)).getByRole("menuitem", { name: "Import…" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("newer version");
   });
 });
 

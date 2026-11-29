@@ -19,6 +19,24 @@ export default function Connections(props: ConnectionsProps) {
           <Icon name="plus" />
           New connection
         </button>
+        <Popover
+          trigger={(ctl) => (
+            <button class="button flat image-button" classList={{ active: ctl.open() }} onClick={ctl.toggle} disabled={m.locked()} title="Import and export" aria-label="Import and export">
+              <Icon name="more" />
+            </button>
+          )}
+        >
+          {(close) => (
+            <div role="menu">
+              <MenuItem onClick={() => (close(), m.importFile())} title="Add the connections of a file exported from Keyfold">
+                Import…
+              </MenuItem>
+              <MenuItem disabled={m.none()} onClick={() => (close(), m.exportAll())} title="Write every stored connection to a file, without passwords">
+                Export all…
+              </MenuItem>
+            </div>
+          )}
+        </Popover>
         <span class="spacer" />
         <button class="button flat image-button" onClick={props.onPreferences} title="Preferences" aria-label="Preferences">
           <Icon name="gear" />
@@ -102,6 +120,9 @@ export default function Connections(props: ConnectionsProps) {
                               <div role="menu">
                                 <MenuItem onClick={() => (close(), m.edit(p))}>Edit…</MenuItem>
                                 <MenuItem onClick={() => (close(), m.duplicate(p))}>Duplicate</MenuItem>
+                                <MenuItem onClick={() => (close(), m.exportOne(p))} title="Write this connection to a file, without its passwords">
+                                  Export…
+                                </MenuItem>
                                 <MenuItem disabled={!m.canMoveUp(p)} onClick={() => (close(), m.moveUp(p))}>
                                   Move up
                                 </MenuItem>
