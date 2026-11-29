@@ -12,6 +12,7 @@ import Tree from "./Tree";
 import ValuePanel from "./ValuePanel";
 import JumpPalette from "./JumpPalette";
 import DialogHost from "./dialog";
+import PromptDialog from "./PromptDialog";
 import DeleteDialog from "./DeleteDialog";
 import FlushDialog from "./FlushDialog";
 import NewKeyDialog from "./NewKeyDialog";
@@ -126,6 +127,7 @@ export default function App() {
         <Preferences onClose={m.closePrefs} />
       </Show>
       <DialogHost />
+      <PromptDialog />
       <ToastHost />
     </>
   );

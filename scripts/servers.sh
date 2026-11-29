@@ -9,7 +9,9 @@
 # (scripts/sshd) that knows it by the name `inner`. The test process cannot
 # resolve that name, so reaching it proves the tunnel and the name
 # resolution on the bastion. The bastion is on the host network, so it also
-# reaches the cluster's announced addresses.
+# reaches the cluster's announced addresses. It runs two more sshd: one
+# that only offers keyboard-interactive, and a second hop under the name
+# `inner-ssh`, which again only the bastion resolves.
 #
 # For the TLS tests one more container runs two servers that speak TLS
 # only, with a certificate signed by a throwaway CA (target/test-tls): one
@@ -57,6 +59,8 @@ env_lines() {
     echo "KEYFOLD_TEST_SSH_KEY=${SSH_DIR}/id_ed25519"
     echo "KEYFOLD_TEST_SSH_PASSWORD=keyfold-test"
     echo "KEYFOLD_TEST_SSH_URL=redis://inner:6379/0"
+    echo "KEYFOLD_TEST_SSH_INTERACTIVE=tunnel@127.0.0.1:$((SSH_PORT + 1))"
+    echo "KEYFOLD_TEST_SSH_HOP=tunnel@inner-ssh:$((SSH_PORT + 2))"
   fi
 }
 
@@ -91,11 +95,13 @@ start_bastion() {
   docker run -d --rm --name keyfold-srv-inner "$image" \
     sh -c 'exec $(command -v valkey-server || command -v redis-server) --port 6379 --bind 0.0.0.0 --protected-mode no --save "" --appendonly no' >/dev/null
   ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' keyfold-srv-inner)
-  docker run -d --rm --name keyfold-srv-ssh --network host --add-host "inner:${ip}" keyfold-test-sshd "$SSH_PORT" >/dev/null
+  docker run -d --rm --name keyfold-srv-ssh --network host --add-host "inner:${ip}" --add-host "inner-ssh:127.0.0.1" keyfold-test-sshd "$SSH_PORT" >/dev/null
   mkdir -p "$SSH_DIR"
   for _ in $(seq 1 50); do
     if docker cp keyfold-srv-ssh:/keys/id_ed25519 "$SSH_DIR/id_ed25519" >/dev/null 2>&1 \
-      && docker cp keyfold-srv-ssh:/keys/id_ed25519_pass "$SSH_DIR/id_ed25519_pass" >/dev/null 2>&1; then
+      && docker cp keyfold-srv-ssh:/keys/id_ed25519_pass "$SSH_DIR/id_ed25519_pass" >/dev/null 2>&1 \
+      && docker cp keyfold-srv-ssh:/keys/id_ed25519_cert "$SSH_DIR/id_ed25519_cert" >/dev/null 2>&1 \
+      && docker cp keyfold-srv-ssh:/keys/id_ed25519_cert-cert.pub "$SSH_DIR/id_ed25519_cert-cert.pub" >/dev/null 2>&1; then
       chmod 600 "$SSH_DIR"/id_ed25519*
       wait_pong keyfold-srv-inner 6379
       return 0

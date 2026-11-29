@@ -333,6 +333,7 @@ function Editor(props: EditorProps) {
                 <option value="agent">The SSH agent's keys</option>
                 <option value="key">A private key file</option>
                 <option value="password">A password</option>
+                <option value="interactive">Questions from the server</option>
               </Select>
             </label>
             <label class="form-group grow" classList={{ disabled: !m.sshUsesKey() }}>

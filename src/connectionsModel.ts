@@ -49,8 +49,11 @@ const blank = (): Draft => ({
   sentinelSecretSaved: false,
 });
 
+/// A key's passphrase and a password can be stored; the agent and a
+/// keyboard-interactive login have nothing to store.
+const keepsSecret = (ssh: SshSettings) => ssh.auth === "key" || ssh.auth === "password";
 const blankSentinel = (): SentinelSettings => ({ master: "", nodes: [], username: null });
-const blankSsh = (): SshSettings => ({ host: "", port: 22, user: "", auth: "agent", keyPath: null });
+const blankSsh = (): SshSettings => ({ host: "", port: 22, user: "", auth: "agent", keyPath: null, certPath: null });
 
 export function createConnectionsModel(props: ConnectionsProps) {
   const [profiles, setProfiles] = createSignal<StoredProfile[]>([]);
@@ -277,10 +280,11 @@ export function createEditorModel(props: EditorProps) {
     setSshSecret,
     setForgetSsh,
     sshUsesKey: () => (d().ssh ?? sshDraft).auth === "key",
-    sshNeedsSecret: () => d().ssh !== null && (d().ssh ?? sshDraft).auth !== "agent",
+    sshNeedsSecret: () => d().ssh !== null && keepsSecret(d().ssh ?? sshDraft),
     sshSecretLabel: () => ((d().ssh ?? sshDraft).auth === "key" ? "Key passphrase" : "SSH password"),
-    sshSecretHint: () => (d().sshSecretSaved ? "Unchanged, in the OS keychain" : (d().ssh ?? sshDraft).auth === "key" ? "None" : "Required"),
-    canForgetSsh: () => d().sshSecretSaved && sshSecret() === "" && d().ssh !== null && (d().ssh ?? sshDraft).auth !== "agent",
+    // a secret that is not stored is asked for when the tunnel logs in
+    sshSecretHint: () => (d().sshSecretSaved ? "Unchanged, in the OS keychain" : (d().ssh ?? sshDraft).auth === "key" ? "Asked for if the key has one" : "Asked for at login"),
+    canForgetSsh: () => d().sshSecretSaved && sshSecret() === "" && d().ssh !== null && keepsSecret(d().ssh ?? sshDraft),
     setIndexMode: (value: string) => set({ indexMode: (value || null) as IndexMode | null }),
     setUrl,
     setPassword,

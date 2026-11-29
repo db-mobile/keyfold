@@ -372,6 +372,15 @@ impl ConnectionManager {
         }
     }
 
+    /// Name whom the tunnel's logins may ask for a passphrase, a password
+    /// or the answers of a keyboard-interactive login.
+    pub fn with_prompter(self, prompter: std::sync::Arc<dyn crate::prompt::Prompter>) -> Self {
+        if let Some(tunnel) = &self.tunnel {
+            tunnel.set_prompter(prompter);
+        }
+        self
+    }
+
     /// Use a tunnel that is already open (one shared by the sessions of a
     /// profile) instead of the manager's own.
     pub fn with_tunnel(mut self, tunnel: std::sync::Arc<crate::tunnel::Tunnel>) -> Self {

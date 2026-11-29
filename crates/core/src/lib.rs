@@ -26,6 +26,7 @@ pub mod meta;
 pub mod mutate;
 pub mod notify;
 pub mod private;
+pub mod prompt;
 pub mod route;
 pub mod scan;
 pub mod search;

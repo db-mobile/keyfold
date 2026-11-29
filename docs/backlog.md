@@ -40,8 +40,9 @@ that left it open and what it would take.
 - The delimiter of an index is detected once and kept: a database whose
   keys were replaced by ones with another delimiter shows a flat tree
   until its index is cleared (seen on 2026-11-22 with a test database).
-- A stored connection whose password is missing from the keychain can only
-  be repaired in the editor; there is no "ask once for this session".
+- A stored connection whose password is missing from the keychain asks
+  for it at connect since 2026-11-29, for that session; storing it again
+  is done in the editor.
 - Stored on the profile today: tag, default db, TLS flags, scan profile and
   target (a header change is written back), the ephemeral-index override.
   Still living with the session or the index file: trigram table on or off
@@ -154,13 +155,15 @@ that left it open and what it would take.
   open: a server name that differs from the host connected to (the client
   crate has no override), an encrypted client key, and a cluster whose
   nodes need different certificates.
-- SSH tunnels exist since 2026-11-22 for stored connections. Still open:
-  `~/.ssh/config`, `ProxyJump` chains, certificates and keyboard-interactive
-  logins; the SSH agent on Windows; a tunnel for quick connect by URL; a
-  file chooser for the key file; asking for a passphrase at connect time
-  instead of storing it; removing a trusted host key from the app's file.
-- The CLI logs in twice per command with `--ssh` (once to check the host
-  key, once for the work).
+- SSH tunnels exist since 2026-11-22 for stored connections; certificates,
+  keyboard-interactive logins and questions at connect time since
+  2026-11-29. Still open: `~/.ssh/config` and jump hosts in the editor and
+  the CLI (the tunnel walks a chain already); the SSH agent on Windows; a
+  tunnel for quick connect by URL; a file chooser for the key file;
+  removing a trusted host key from the app's file; a certificate held by
+  the SSH agent; a field for the certificate in the editor (one beside the
+  key is found); a login that tries several methods in turn, as OpenSSH
+  does.
 - Windows and macOS have not been built; CI builds the Linux shell only.
 - Releases (`.github/workflows/release.yml`, on a `vX.Y.Z` tag) carry a
   Debian package and an AppImage for amd64 and arm64. Still open, all present

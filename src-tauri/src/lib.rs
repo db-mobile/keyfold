@@ -8,6 +8,7 @@ mod live;
 mod memory;
 mod mutate;
 mod profiles;
+mod prompts;
 mod search;
 mod secrets;
 mod session;
@@ -1041,6 +1042,9 @@ struct StartupOptions {
     /// `KEYFOLD_AUTOPROFILE_SSH=<user@host:port>,<key file>` gives that
     /// stored connection an SSH tunnel and accepts the bastion's host key.
     autoprofile_ssh: Option<String>,
+    /// `KEYFOLD_AUTOANSWER=<text>` answers every question a login asks
+    /// (a passphrase, a password) with that text, in every field.
+    autoanswer: Option<String>,
 }
 
 #[tauri::command]
@@ -1086,6 +1090,7 @@ fn startup_options() -> StartupOptions {
         autoswitchdb: std::env::var("KEYFOLD_AUTOSWITCHDB").ok().and_then(|s| s.parse().ok()),
         autoprofile: std::env::var("KEYFOLD_AUTOPROFILE").ok().filter(|s| !s.is_empty()),
         autoprofile_ssh: std::env::var("KEYFOLD_AUTOPROFILE_SSH").ok().filter(|s| !s.is_empty()),
+        autoanswer: std::env::var("KEYFOLD_AUTOANSWER").ok().filter(|s| !s.is_empty()),
     }
 }
 
@@ -1133,6 +1138,7 @@ pub fn run() {
                 }
             }
             app.manage(Arc::new(profiles::ProfileStore::new(path)));
+            prompts::install(app.handle());
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
                 window_size::restore(&window);
@@ -1204,7 +1210,8 @@ pub fn run() {
             profiles::index_orphan_clear,
             profiles::profile_from_url,
             profiles::connect_profile,
-            profiles::ssh_trust
+            profiles::ssh_trust,
+            prompts::connect_answer
         ])
         .build(tauri::generate_context!())
         .expect("error while building the application")

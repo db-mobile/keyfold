@@ -97,9 +97,23 @@ export interface SshSettings {
   host: string;
   port: number;
   user: string;
-  /// The running SSH agent, a private key file, or a password.
-  auth: "agent" | "key" | "password";
+  /// The running SSH agent, a private key file, a password, or
+  /// keyboard-interactive (the server asks at every login).
+  auth: "agent" | "key" | "password" | "interactive";
   keyPath: string | null;
+  /// A certificate to present with the key; `<key>-cert.pub` is found on
+  /// its own.
+  certPath: string | null;
+}
+
+/// A question the backend asks while it connects, to be answered with
+/// `connectAnswer`.
+export interface ConnectPrompt {
+  id: number;
+  title: string;
+  instructions: string;
+  /// `echo: false` is a secret.
+  fields: { label: string; echo: boolean }[];
 }
 
 /// An SSH host key that is not on record yet, as a connect reports it.
@@ -578,6 +592,7 @@ export interface StartupOptions {
   autoswitchdb: number | null;
   autoprofile: string | null;
   autoprofileSsh: string | null;
+  autoanswer: string | null;
 }
 
 /// An index folder without a stored connection, named after `host_port_db`.
@@ -601,6 +616,11 @@ export const api = {
     invoke<Omit<StoredProfile, "indexBytes">>("profile_save", { profile, password, sshSecret, sentinelSecret }),
   /// Record an SSH host key the user read and accepted.
   sshTrust: (key: HostKey) => invoke<void>("ssh_trust", { key }),
+  /// Answer a `connect:prompt`: the fields in order, or `null` to decline.
+  connectAnswer: (id: number, answers: string[] | null) => invoke<void>("connect_answer", { id, answers }),
+  onConnectPrompt: (handler: (p: ConnectPrompt) => void): Promise<UnlistenFn> => listen<ConnectPrompt>("connect:prompt", (e) => handler(e.payload)),
+  /// The backend stopped waiting for the question with this id.
+  onConnectPromptClosed: (handler: (id: number) => void): Promise<UnlistenFn> => listen<number>("connect:prompt-closed", (e) => handler(e.payload)),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),
   profileClearIndex: (id: string) => invoke<void>("profile_clear_index", { id }),
   profileFromUrl: (url: string) => invoke<UrlParts>("profile_from_url", { url }),

@@ -386,8 +386,15 @@ messages instead (`ConnectionManager::subscribe_pattern`).
 One SSH login serves every connection of a session and is handed to the
 session that replaces it on a database or index-mode switch; a lost SSH
 session is logged in again on the next connect. Login is by the SSH agent,
-a key file or a password; the password or passphrase is a second keychain
-entry (`<profile id>:ssh`). The host key is checked against
+a key file, a password or keyboard-interactive. A key file is presented
+with its certificate when one is named or `<key>-cert.pub` lies beside it.
+The password or passphrase is a second keychain entry
+(`<profile id>:ssh`), and it does not have to be stored: what a login
+needs and the profile does not hold is asked for (next section). The
+bastion may sit behind others (`SshConfig::jumps`): each hop is an SSH
+session over a `direct-tcpip` channel of the one before, with its own host
+key check and login, and all of them count as one login of the tunnel.
+The host key is checked against
 `~/.ssh/known_hosts` and the app's own `known_hosts` in the app data
 directory. An unknown key stops the connect, which reports it to the
 webview (`ssh-host-key-unknown`); the user reads the fingerprint and
@@ -395,9 +402,41 @@ webview (`ssh-host-key-unknown`); the user reads the fingerprint and
 record is refused and never offered.
 
 `scripts/servers.sh` starts a bastion (`scripts/sshd`) and a server only
-the bastion can name; `crates/core/tests/tunnel.rs` covers the first
-contact, the three logins and their failures, a changed host key, live
-updates, and a cluster reached node by node.
+the bastion can name. The bastion's container runs two more sshd: one that
+offers nothing but keyboard-interactive, and a second hop under a name
+only the bastion resolves. `crates/core/tests/tunnel.rs` covers the first
+contact, the logins and their failures, a changed host key, a passphrase
+and a password that are asked for, a certificate, a keyboard-interactive
+login, a jump chain, live updates, and a cluster reached node by node.
+
+The CLI logs in once per run: `Target::profile` opens the tunnel to deal
+with the host key and keeps it for the connection manager. `delete` and
+`search --verify` take the same `--ssh`, `--tls-*` and `--sentinel`
+options as the commands with a URL argument.
+
+### Questions at connect time
+
+A login can need something the profile does not hold: the passphrase of
+an encrypted key, a password, the answers of a keyboard-interactive
+round. The core knows only the trait `Prompter` (`crates/core/src/prompt.rs`):
+a question with a title, instructions and fields, answered as a whole or
+declined. Without a prompter the login fails and says what was missing,
+as in tests and scripts. A wrong passphrase or password may be typed
+three times. What was answered is remembered on the tunnel, in memory, so
+a login after a lost SSH session does not ask again.
+
+The desktop shell answers at the window (`src-tauri/src/prompts.rs`): the
+event `connect:prompt` carries the question and an id, the dialog
+(`PromptDialog.tsx`) replies with the command `connect_answer`, and a
+question nobody answers within two minutes counts as declined
+(`connect:prompt-closed` takes the dialog away). The same dialog asks for
+a server password that should be in the keychain and is not. The CLI
+answers on the terminal, without echo for a secret, and only when stdin
+is one. The host key question keeps its own path (fail, ask, retry),
+because it has to be answered before any login starts.
+
+`scripts/smoke.sh` has a run through a bastion with an encrypted key,
+where `KEYFOLD_AUTOANSWER` stands in for the user at the dialog.
 
 ### Tree
 

@@ -106,3 +106,6 @@ jobs:
       # the built app under Xvfb against one server; the matrix covers the others
       - name: Smoke test
         run: scripts/smoke.sh valkey/valkey:9
+        env:
+          # the bastion of the tunnel run must come up
+          KEYFOLD_EXPECT_REACH: 1

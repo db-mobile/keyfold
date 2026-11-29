@@ -176,11 +176,16 @@ pub struct StoredSsh {
     #[serde(default = "default_ssh_port")]
     pub port: u16,
     pub user: String,
-    /// `agent`, `key` or `password`
+    /// `agent`, `key`, `password` or `interactive` (keyboard-interactive:
+    /// the server asks, the user answers at every login)
     pub auth: String,
     /// The private key file, for `key`.
     #[serde(default)]
     pub key_path: Option<String>,
+    /// A certificate to present with the key. Without one, a file named
+    /// `<key>-cert.pub` beside the key is used when it exists.
+    #[serde(default)]
+    pub cert_path: Option<String>,
 }
 
 fn default_ssh_port() -> u16 {
@@ -201,8 +206,12 @@ impl StoredSsh {
         if self.port == 0 {
             return Err("the SSH port must be between 1 and 65535".into());
         }
+        self.cert_path = self.cert_path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
         match self.auth.as_str() {
-            "agent" | "password" => self.key_path = None,
+            "agent" | "password" | "interactive" => {
+                self.key_path = None;
+                self.cert_path = None;
+            }
             "key" => {
                 if self.key_path.is_none() {
                     return Err("choose the private key file for the SSH tunnel".into());
@@ -211,6 +220,13 @@ impl StoredSsh {
             other => return Err(format!("unknown SSH login method {other:?}")),
         }
         Ok(self)
+    }
+
+    /// Whether this login has a secret the keychain can hold: a key's
+    /// passphrase or a password. Neither has to be stored; what is missing
+    /// is asked for at login.
+    fn keeps_secret(&self) -> bool {
+        matches!(self.auth.as_str(), "key" | "password")
     }
 
     /// `~/` in a key path is the user's home directory.
@@ -239,8 +255,11 @@ impl StoredProfile {
         address(self.socket.as_deref(), self.sentinel.as_ref(), &self.host, self.port)
     }
 
-    /// The session profile with every secret the keychain holds for it.
-    fn to_profile_from_keychain(&self, known_hosts: Option<PathBuf>) -> Result<Profile, String> {
+    /// The session profile with every secret the keychain holds for it,
+    /// and whether the server's password should be there and is not (the
+    /// keychain was cleared, or the connections file came from another
+    /// machine): then it is asked for, for this session.
+    fn to_profile_from_keychain(&self, known_hosts: Option<PathBuf>) -> Result<(Profile, bool), String> {
         let get = |saved: bool, account: &str, what: &str| -> Result<Option<String>, String> {
             if !saved {
                 return Ok(None);
@@ -252,8 +271,14 @@ impl StoredProfile {
                 )
             })?))
         };
-        let password = get(self.password_saved, &self.id, "password")?;
-        let ssh_secret = get(self.ssh_secret_saved, &secrets::ssh_account(&self.id), "SSH secret")?;
+        let password = if self.password_saved { secrets::get(&self.id)? } else { None };
+        let password_missing = self.password_saved && password.is_none();
+        // a bastion's secret that is gone is no error: the login asks for it
+        let ssh_secret = if self.ssh_secret_saved {
+            secrets::get(&secrets::ssh_account(&self.id))?
+        } else {
+            None
+        };
         let sentinel_secret = get(
             self.sentinel_secret_saved,
             &secrets::sentinel_account(&self.id),
@@ -263,7 +288,7 @@ impl StoredProfile {
         if let Some(s) = &mut profile.sentinel {
             s.password = sentinel_secret;
         }
-        Ok(profile)
+        Ok((profile, password_missing))
     }
 
     /// Trim the text fields and refuse what a connect could not use.
@@ -322,7 +347,7 @@ impl StoredProfile {
             self.sentinel_secret_saved = false;
         }
         self.ssh = self.ssh.map(StoredSsh::validated).transpose()?;
-        if self.ssh.as_ref().is_none_or(|s| s.auth == "agent") {
+        if self.ssh.as_ref().is_none_or(|s| !s.keeps_secret()) {
             self.ssh_secret_saved = false;
         }
         Ok(self)
@@ -348,11 +373,15 @@ impl StoredProfile {
                     "key" => SshAuth::KeyFile {
                         path: s.key_file().ok_or("the SSH tunnel has no key file")?,
                         passphrase: ssh_secret,
+                        certificate: s.cert_path.as_deref().map(expand_home),
                     },
-                    "password" => SshAuth::Password(ssh_secret.ok_or("the SSH tunnel has no password; edit the connection and enter it")?),
+                    // a password that is not stored is asked for at login
+                    "password" => SshAuth::Password(ssh_secret),
+                    "interactive" => SshAuth::Interactive,
                     other => return Err(format!("unknown SSH login method {other:?}")),
                 },
                 known_hosts,
+                jumps: Vec::new(),
             }),
         };
         let socket = self.socket.as_deref().map(expand_home);
@@ -671,7 +700,7 @@ pub async fn profile_save(
         // the bastion's secret: the same three answers, in its own entry;
         // a tunnel that is gone or asks the agent keeps none
         let had_secret = existing.as_ref().is_some_and(|e| e.ssh_secret_saved);
-        let wants_secret = stored.ssh.as_ref().is_some_and(|s| s.auth != "agent");
+        let wants_secret = stored.ssh.as_ref().is_some_and(StoredSsh::keeps_secret);
         let account = secrets::ssh_account(&stored.id);
         match ssh_secret.as_deref() {
             _ if !wants_secret => {
@@ -876,11 +905,29 @@ pub async fn connect_profile(
     let store = Arc::clone(&store);
     let wanted = profile_id.clone();
     let known_hosts = known_hosts_file(&app)?;
-    let profile = blocking(move || {
+    let (mut profile, password_missing) = blocking(move || {
         let stored = store.get(&wanted)?.ok_or_else(|| format!("no stored connection {wanted}"))?;
         stored.to_profile_from_keychain(Some(known_hosts))
     })
     .await?;
+    if password_missing {
+        let question = keyfold_core::prompt::Question::secret(
+            format!("Password for {}", profile.name),
+            "It is no longer in the OS keychain. What you enter is used for this session; edit the connection to store it again.",
+            "Password",
+        );
+        let answer = match crate::prompts::prompter() {
+            Some(prompter) => prompter.ask(question).await,
+            None => None,
+        };
+        let Some(password) = answer.and_then(|mut a| a.pop()) else {
+            return Err(format!(
+                "the password of {:?} is no longer in the OS keychain; edit the connection and enter it again",
+                profile.name
+            ));
+        };
+        profile.password = Some(password);
+    }
     let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let id = sessions.new_id();
     let session = Arc::new(Session::open_profile(id, profile, cache_dir, None).await?);
@@ -1015,6 +1062,7 @@ mod tests {
             user: " ops ".into(),
             auth: auth.into(),
             key_path: key.map(str::to_string),
+            cert_path: Some(" /keys/id-cert.pub ".into()),
         };
         let mut p = sample("a", "A");
         p.ssh = Some(ssh("key", Some("/keys/id_ed25519")));
@@ -1033,22 +1081,42 @@ mod tests {
             config.auth,
             SshAuth::KeyFile {
                 path: "/keys/id_ed25519".into(),
-                passphrase: Some("the passphrase".into())
+                passphrase: Some("the passphrase".into()),
+                certificate: Some("/keys/id-cert.pub".into()),
             }
         );
         assert_eq!(config.known_hosts.as_deref(), Some(std::path::Path::new("/data/known_hosts")));
         assert!(!format!("{config:?}").contains("the passphrase"));
 
-        // the agent keeps no secret; a password login needs one to connect
-        p.ssh = Some(ssh("agent", Some("ignored")));
-        let v = p.clone().validated().unwrap();
-        assert!(!v.ssh_secret_saved && v.ssh.as_ref().unwrap().key_path.is_none());
+        // the agent and an interactive login keep no secret and no files
+        for auth in ["agent", "interactive"] {
+            p.ssh = Some(ssh(auth, Some("ignored")));
+            let v = p.clone().validated().unwrap();
+            let s = v.ssh.as_ref().unwrap();
+            assert!(!v.ssh_secret_saved && s.key_path.is_none() && s.cert_path.is_none(), "{auth}");
+        }
+        assert_eq!(
+            p.clone()
+                .validated()
+                .unwrap()
+                .to_profile_with(None, None, None)
+                .unwrap()
+                .ssh
+                .unwrap()
+                .auth,
+            SshAuth::Interactive
+        );
+        // a password that is not stored is asked for at login
         p.ssh = Some(ssh("password", None));
         let v = p.clone().validated().unwrap();
-        assert!(v.to_profile_with(None, None, None).is_err());
+        assert!(v.ssh_secret_saved, "a stored password stays stored");
+        assert_eq!(
+            v.to_profile_with(None, None, None).unwrap().ssh.unwrap().auth,
+            SshAuth::Password(None)
+        );
         assert_eq!(
             v.to_profile_with(None, Some("pw".into()), None).unwrap().ssh.unwrap().auth,
-            SshAuth::Password("pw".into())
+            SshAuth::Password(Some("pw".into()))
         );
 
         for bad in [
@@ -1167,6 +1235,7 @@ mod tests {
                 user: "u".into(),
                 auth: "agent".into(),
                 key_path: None,
+                cert_path: None,
             }),
             ..with("/run/valkey.sock")
         };

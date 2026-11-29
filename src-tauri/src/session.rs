@@ -300,6 +300,10 @@ impl Session {
         if let Some(t) = tunnel.filter(|t| profile.ssh.as_ref() == Some(t.config())) {
             manager = manager.with_tunnel(t);
         }
+        // a login that needs a passphrase or a password asks at the window
+        if let Some(prompter) = crate::prompts::prompter() {
+            manager = manager.with_prompter(prompter);
+        }
         let mut conn = manager.connect().await.map_err(connect_error)?;
         let caps = keyfold_core::capability::probe(&mut conn, profile.db)
             .await

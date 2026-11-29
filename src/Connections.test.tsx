@@ -287,7 +287,7 @@ describe("the editor", () => {
     await user.type(field(dialog, "SSH user"), "ops");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
-    expect(api.profileSave.mock.calls[0][0].ssh).toEqual({ host: "bastion.example", port: 22, user: "ops", auth: "agent", keyPath: null });
+    expect(api.profileSave.mock.calls[0][0].ssh).toEqual({ host: "bastion.example", port: 22, user: "ops", auth: "agent", keyPath: null, certPath: null });
   });
 });
 

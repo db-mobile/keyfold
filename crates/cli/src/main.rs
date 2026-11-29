@@ -21,19 +21,37 @@ struct Cli {
 
 #[derive(Args, Clone)]
 struct Target {
-    /// Server URL, e.g. redis://localhost:6379/0 or valkey://host/1
+    /// Server URL, e.g. redis://localhost:6379/0, valkey://host/1 or
+    /// unix:///run/valkey/valkey.sock
     url: String,
     /// Environment tag: dev, staging, prod (prod defaults to polite + ephemeral)
     #[arg(long, default_value = "dev")]
     tag: String,
+    #[command(flatten)]
+    reach: Reach,
+}
+
+/// How the server of a URL is reached: through a bastion, with TLS files,
+/// by way of sentinels.
+#[derive(Args, Clone, Default)]
+struct Reach {
     /// Reach the server through an SSH bastion: user@host[:port]. The
-    /// password or key passphrase is read from KEYFOLD_SSH_PASSWORD; with
-    /// neither that nor --ssh-key the SSH agent is asked
+    /// password or key passphrase is read from KEYFOLD_SSH_PASSWORD, or
+    /// asked for on a terminal; with neither --ssh-key nor --ssh-auth the
+    /// SSH agent is asked
     #[arg(long)]
     ssh: Option<String>,
     /// Private key file for --ssh
     #[arg(long, requires = "ssh")]
     ssh_key: Option<PathBuf>,
+    /// Certificate to present with --ssh-key (default: <key>-cert.pub when
+    /// it exists)
+    #[arg(long, requires = "ssh_key")]
+    ssh_cert: Option<PathBuf>,
+    /// How to log in without a key file: agent, password or interactive
+    /// (keyboard-interactive: the server asks, you answer)
+    #[arg(long, requires = "ssh", conflicts_with = "ssh_key")]
+    ssh_auth: Option<String>,
     /// Accept the bastion's host key when it is not known yet, and record
     /// it in the known-hosts file of this tool
     #[arg(long, requires = "ssh")]
@@ -60,37 +78,80 @@ struct Target {
     sentinel: Vec<String>,
 }
 
+/// The tunnel `Target::profile` logged in to, for the connection manager
+/// of the same profile: one login per run, not one to look at the host key
+/// and another to work.
+static TUNNEL: std::sync::OnceLock<std::sync::Arc<keyfold_core::tunnel::Tunnel>> = std::sync::OnceLock::new();
+
+/// The connection manager of a profile `Target::profile` made.
+fn manager(profile: &Profile) -> ConnectionManager {
+    let manager = ConnectionManager::new(profile.clone());
+    match TUNNEL.get() {
+        Some(tunnel) if profile.ssh.as_ref() == Some(tunnel.config()) => manager.with_tunnel(std::sync::Arc::clone(tunnel)),
+        _ => manager,
+    }
+}
+
+/// Questions of a login, asked on the terminal the tool was started from.
+struct Terminal;
+
+impl keyfold_core::prompt::Prompter for Terminal {
+    fn ask(&self, question: keyfold_core::prompt::Question) -> keyfold_core::prompt::Answer<'_> {
+        Box::pin(async move {
+            let typed = tokio::task::spawn_blocking(move || {
+                eprintln!("{}", question.title);
+                if !question.instructions.trim().is_empty() {
+                    eprintln!("{}", question.instructions.trim());
+                }
+                let mut answers = Vec::new();
+                for field in &question.fields {
+                    let prompt = format!("{}: ", field.label);
+                    // a secret is read without echo
+                    let typed = if field.echo {
+                        read_line(&prompt)
+                    } else {
+                        rpassword::prompt_password(&prompt).ok()
+                    };
+                    answers.push(typed?);
+                }
+                Some(answers)
+            });
+            typed.await.ok().flatten()
+        })
+    }
+}
+
+fn read_line(prompt: &str) -> Option<String> {
+    use std::io::Write;
+    eprint!("{prompt}");
+    std::io::stderr().flush().ok()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).ok()?;
+    Some(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
 impl Target {
-    /// A target that is only a URL and a tag, with no bastion.
-    fn plain(url: String, tag: String) -> Target {
-        Target {
-            url,
-            tag,
-            ssh: None,
-            ssh_key: None,
-            ssh_trust: false,
-            tls_ca: None,
-            tls_cert: None,
-            tls_key: None,
-            tls_insecure: false,
-            sentinel: Vec::new(),
-        }
+    /// A target that is a URL, a tag and how to reach it.
+    fn new(url: String, tag: String, reach: Reach) -> Target {
+        Target { url, tag, reach }
     }
 
     fn profile(&self) -> Result<Profile> {
+        use std::io::IsTerminal;
+        let reach = &self.reach;
         let mut p = Profile::from_url(&self.url)?;
         p.tag = Tag::parse(&self.tag).with_context(|| format!("unknown tag {:?}", self.tag))?;
         p.tls_files = keyfold_core::TlsFiles {
-            ca: self.tls_ca.clone(),
-            cert: self.tls_cert.clone(),
-            key: self.tls_key.clone(),
+            ca: reach.tls_ca.clone(),
+            cert: reach.tls_cert.clone(),
+            key: reach.tls_key.clone(),
         };
-        if (self.tls_insecure || !p.tls_files.is_empty()) && !p.tls {
+        if (reach.tls_insecure || !p.tls_files.is_empty()) && !p.tls {
             bail!("the --tls options need a rediss:// or valkeys:// URL");
         }
-        p.tls_insecure |= self.tls_insecure;
-        if !self.sentinel.is_empty() {
-            let nodes = self
+        p.tls_insecure |= reach.tls_insecure;
+        if !reach.sentinel.is_empty() {
+            let nodes = reach
                 .sentinel
                 .iter()
                 .map(|n| {
@@ -111,33 +172,48 @@ impl Target {
                 password: std::env::var("KEYFOLD_SENTINEL_PASSWORD").ok().filter(|s| !s.is_empty()),
             });
         }
-        if let Some(bastion) = &self.ssh {
+        if let Some(bastion) = &reach.ssh {
             use keyfold_core::tunnel::{SshAuth, SshConfig, Tunnel, trust_host_key};
             let secret = std::env::var("KEYFOLD_SSH_PASSWORD").ok().filter(|s| !s.is_empty());
-            let auth = match (&self.ssh_key, secret) {
-                (Some(path), passphrase) => SshAuth::KeyFile {
+            let auth = match (&reach.ssh_key, reach.ssh_auth.as_deref(), secret) {
+                (Some(path), _, passphrase) => SshAuth::KeyFile {
                     path: path.clone(),
                     passphrase,
+                    certificate: reach.ssh_cert.clone(),
                 },
-                (None, Some(password)) => SshAuth::Password(password),
-                (None, None) => SshAuth::Agent,
+                (None, Some("interactive"), _) => SshAuth::Interactive,
+                (None, Some("agent"), _) => SshAuth::Agent,
+                // without a password in the environment it is asked for
+                (None, Some("password"), password) => SshAuth::Password(password),
+                (None, Some(other), _) => bail!("unknown --ssh-auth {other:?}: agent, password or interactive"),
+                (None, None, Some(password)) => SshAuth::Password(Some(password)),
+                (None, None, None) => SshAuth::Agent,
             };
             let mut config = SshConfig::parse(bastion, auth)?;
             let known_hosts = cli_known_hosts();
             config.known_hosts = Some(known_hosts.clone());
-            // log in once now: an unknown host key is a question for the user, not a failed connect
-            let probe = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(Tunnel::open(config.clone())));
-            match probe {
-                Ok(_) => {}
-                Err(keyfold_core::Error::HostKey(key)) if self.ssh_trust && !key.changed => {
+            // log in now: an unknown host key is a question for the user, not
+            // a failed connect. The tunnel is kept for the work that follows.
+            let open = |config: SshConfig| {
+                let tunnel = Tunnel::new(config);
+                if std::io::stdin().is_terminal() {
+                    tunnel.set_prompter(std::sync::Arc::new(Terminal));
+                }
+                tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(tunnel.ensure())).map(|()| tunnel)
+            };
+            let tunnel = match open(config.clone()) {
+                Ok(tunnel) => tunnel,
+                Err(keyfold_core::Error::HostKey(key)) if reach.ssh_trust && !key.changed => {
                     eprintln!("trusting the host key of {}:{}: {}", key.host, key.port, key.fingerprint);
                     trust_host_key(&known_hosts, &key)?;
+                    open(config.clone())?
                 }
                 Err(keyfold_core::Error::HostKey(key)) if !key.changed => {
                     bail!("{} Pass --ssh-trust to accept it.", keyfold_core::Error::HostKey(key))
                 }
                 Err(e) => return Err(e.into()),
-            }
+            };
+            let _ = TUNNEL.set(tunnel);
             p.ssh = Some(config);
         }
         Ok(p)
@@ -322,6 +398,8 @@ enum Command {
         /// Verify the result against the server with SCAN MATCH and reconcile
         #[arg(long)]
         verify: Option<String>,
+        #[command(flatten)]
+        reach: Reach,
     },
     /// Delete every key an index query matches: preview (count and sample), then batched UNLINK with --yes
     Delete {
@@ -332,6 +410,8 @@ enum Command {
         url: String,
         #[arg(long, default_value = "dev")]
         tag: String,
+        #[command(flatten)]
+        reach: Reach,
         /// Actually delete; without it only the preview is printed
         #[arg(long)]
         yes: bool,
@@ -472,15 +552,17 @@ async fn main() -> Result<()> {
             limit,
             count,
             verify,
-        } => search(index, query, limit, count, verify).await,
+            reach,
+        } => search(index, query, limit, count, verify, reach).await,
         Command::Delete {
             index,
             query,
             url,
             tag,
+            reach,
             yes,
             batch,
-        } => delete(index, query, Target::plain(url, tag), yes, batch).await,
+        } => delete(index, query, Target::new(url, tag, reach), yes, batch).await,
         Command::Watch {
             target,
             index,
@@ -515,7 +597,7 @@ async fn main() -> Result<()> {
 
 async fn info(target: Target) -> Result<()> {
     let profile = target.profile()?;
-    let manager = ConnectionManager::new(profile.clone());
+    let manager = manager(&profile);
     let t = std::time::Instant::now();
     let mut conn = manager.connect().await?;
     let caps = capability::probe(&mut conn, profile.db).await?;
@@ -620,7 +702,7 @@ async fn run_scan(
         fmt_count(index.key_count() as u64)
     );
 
-    let manager = ConnectionManager::new(profile.clone());
+    let manager = manager(&profile);
     let t0 = std::time::Instant::now();
     let mut conn = manager.connect().await?;
     let caps = capability::probe(&mut conn, profile.db).await?;
@@ -940,7 +1022,7 @@ fn fold_level(path: PathBuf, prefix: String) -> Result<()> {
     Ok(())
 }
 
-async fn search(path: PathBuf, query: String, limit: usize, count: bool, verify: Option<String>) -> Result<()> {
+async fn search(path: PathBuf, query: String, limit: usize, count: bool, verify: Option<String>, reach: Reach) -> Result<()> {
     use keyfold_core::search::{self, Plan, VerifyOptions};
     use std::sync::atomic::AtomicBool;
     let mut index = Index::open(Location::File(path), &IndexOptions::default())?;
@@ -981,9 +1063,9 @@ async fn search(path: PathBuf, query: String, limit: usize, count: bool, verify:
         let pattern = plan
             .server_pattern()
             .context("regular expressions cannot be verified on the server")?;
-        let target = Target::plain(url, "dev".into());
+        let target = Target::new(url, "dev".into(), reach);
         let profile = target.profile()?;
-        let manager = ConnectionManager::new(profile.clone());
+        let manager = manager(&profile);
         let mut conn = manager.connect().await?;
         let caps = capability::probe(&mut conn, profile.db).await?;
         let mut router = Router::new(manager, conn, &caps).await;
@@ -1029,7 +1111,7 @@ async fn delete(path: PathBuf, query: String, target: Target, yes: bool, batch: 
         return Ok(());
     }
     let profile = target.profile()?;
-    let manager = ConnectionManager::new(profile.clone());
+    let manager = manager(&profile);
     let mut conn = manager.connect().await?;
     let caps = capability::probe(&mut conn, profile.db).await?;
     let config = DeleteConfig {
@@ -1077,7 +1159,7 @@ async fn delete(path: PathBuf, query: String, target: Target, yes: bool, batch: 
 async fn watch(target: Target, index: Option<PathBuf>, enable: bool, seconds: Option<u64>) -> Result<()> {
     use keyfold_core::notify::{self, LiveConfig, LivePhase};
     let profile = target.profile()?;
-    let manager = ConnectionManager::new(profile.clone());
+    let manager = manager(&profile);
     let mut conn = manager.connect().await?;
     let caps = capability::probe(&mut conn, profile.db).await?;
     let mut router = Router::new(manager.clone(), conn, &caps).await;
@@ -1285,7 +1367,7 @@ async fn exec(target: Target, node: Option<String>, yes: bool, confirm: Option<S
         }
         None => None,
     };
-    let manager = ConnectionManager::new(profile.clone());
+    let manager = manager(&profile);
     let mut conn = manager.connect().await?;
     let caps = capability::probe(&mut conn, profile.db).await?;
     let mut console = Console::new(Router::new(manager, conn, &caps).await);
@@ -1372,7 +1454,7 @@ async fn run_keys(
         None => profile.scan_profile(),
     };
     let scan_target = ScanTarget::parse(&scan_target).with_context(|| format!("unknown scan target {scan_target:?}"))?;
-    let manager = ConnectionManager::new(profile.clone());
+    let manager = manager(&profile);
     let mut conn = manager.connect().await?;
     let caps = capability::probe(&mut conn, profile.db).await?;
     let router = Router::new(manager.clone(), conn, &caps).await;
@@ -1425,7 +1507,7 @@ async fn generate(target: Target, keys: u64, batch: usize, flush: bool, binary: 
     if profile.tag == Tag::Prod {
         bail!("refusing to generate test data into a prod-tagged connection");
     }
-    let manager = ConnectionManager::new(profile.clone());
+    let manager = manager(&profile);
     let mut conn = manager.connect().await?;
     let caps = capability::probe(&mut conn, profile.db).await?;
     let mut router = Router::new(manager, conn, &caps).await;

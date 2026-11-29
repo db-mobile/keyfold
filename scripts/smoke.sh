@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 # Smoke test of the built desktop app against a real server: start the app,
 # let its `KEYFOLD_AUTO*` hooks drive it, and check the backend log for
-# what should have happened. Two runs:
+# what should have happened. Three runs:
 #
 #   profile  store a connection, connect, scan, disconnect, list, delete
 #   switch   connect by URL, scan, switch to another database, scan
+#   tunnel   the stored connection again, through an SSH bastion with a key
+#            that needs its passphrase: the host key is accepted and the
+#            passphrase is asked for at the window and answered there
+#
+# The bastion is the test image of scripts/sshd. When it does not build,
+# the tunnel run is skipped with a warning (and fails with
+# KEYFOLD_EXPECT_REACH=1, which CI sets).
 #
 # The app's data, cache and config go to a temporary directory, so stored
 # connections and indexes of the user are never touched. The stored
@@ -29,6 +36,8 @@ BIN="${KEYFOLD_SMOKE_BIN:-target/debug/keyfold-app}"
 PORT="${KEYFOLD_SMOKE_PORT:-16380}"
 TIMEOUT="${KEYFOLD_SMOKE_TIMEOUT:-90}"
 SERVER=keyfold-smoke
+BASTION=keyfold-smoke-ssh
+SSH_PORT=$((PORT + 40))
 URL="redis://127.0.0.1:${PORT}/0"
 KEYS_DB0=300
 KEYS_DB1=7
@@ -41,7 +50,7 @@ STATUS=0
 cleanup() {
   [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null || true
   [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null || true
-  docker rm -f "$SERVER" >/dev/null 2>&1 || true
+  docker rm -f "$SERVER" "$BASTION" >/dev/null 2>&1 || true
   if [ "${KEYFOLD_SMOKE_KEEP:-}" = 1 ]; then
     echo "logs kept in $WORK"
   else
@@ -106,7 +115,7 @@ run() {
   local raw="$WORK/$name.raw" log="$WORK/$name.log" home="$WORK/$name"
   mkdir -p "$home/data" "$home/cache" "$home/config"
   env XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache" XDG_CONFIG_HOME="$home/config" \
-    NO_COLOR=1 RUST_LOG=keyfold_app_lib=debug,webview=debug "$@" "$BIN" >"$WORK/$name.out" 2>"$raw" &
+    NO_COLOR=1 RUST_LOG=keyfold_app_lib=debug,keyfold_core::tunnel=info,webview=debug "$@" "$BIN" >"$WORK/$name.out" 2>"$raw" &
   APP_PID=$!
   local waited=0
   while [ "$waited" -lt $((TIMEOUT * 5)) ]; do
@@ -175,8 +184,43 @@ expect switch "db 1, $KEYS_DB1 keys"
 expect switch "autoswitchdb scan complete, $KEYS_DB1 keys in index"
 clean switch
 
+# --- through a bastion ------------------------------------------------------
+
+start_bastion() {
+  docker build -q -t keyfold-test-sshd scripts/sshd >/dev/null || return 1
+  docker rm -f "$BASTION" >/dev/null 2>&1 || true
+  docker run -d --name "$BASTION" --network host keyfold-test-sshd "$SSH_PORT" >/dev/null || return 1
+  for _ in $(seq 1 50); do
+    if docker cp "$BASTION:/keys/id_ed25519_pass" "$WORK/id_ed25519_pass" >/dev/null 2>&1; then
+      chmod 600 "$WORK/id_ed25519_pass"
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
+RUNS="profile switch"
+if start_bastion; then
+  RUNS="$RUNS tunnel"
+  run tunnel "autoprofile deleted, 0 left" KEYFOLD_AUTOPROFILE="$URL" \
+    KEYFOLD_AUTOPROFILE_SSH="tunnel@127.0.0.1:${SSH_PORT},$WORK/id_ed25519_pass" KEYFOLD_AUTOANSWER=keyfold-pass
+  isolated tunnel
+  expect tunnel "autoprofile trusts the SSH host key of 127.0.0.1:${SSH_PORT}"
+  expect tunnel "autoanswer Passphrase for $WORK/id_ed25519_pass"
+  expect tunnel "ssh login"
+  expect tunnel "autoprofile connected smoke test db 0 $KEYS_DB0 keys"
+  expect tunnel "autoprofile deleted, 0 left"
+  clean tunnel
+elif [ "${KEYFOLD_EXPECT_REACH:-}" = 1 ]; then
+  echo "smoke: the bastion did not start, and KEYFOLD_EXPECT_REACH=1 forbids skipping"
+  STATUS=1
+else
+  echo "smoke: the bastion did not start; the tunnel run is skipped" >&2
+fi
+
 if [ "$STATUS" -ne 0 ]; then
-  for name in profile switch; do
+  for name in $RUNS; do
     echo "--- last lines of $name.log"
     tail -n 40 "$WORK/$name.log" || true
   done
