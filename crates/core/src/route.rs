@@ -106,7 +106,7 @@ impl Router {
         let mut note = None;
         if caps.is_cluster() {
             if caps.has("cluster|shards") || caps.has("cluster|slots") {
-                match cluster::discover(&mut conn, &seed.host).await {
+                match cluster::discover(&mut conn, &seed.host, manager.profile().tls).await {
                     Ok(t) => topology = Some(t),
                     Err(e) => note = Some(format!("cluster topology unavailable ({e}); browsing this node only")),
                 }
@@ -176,8 +176,9 @@ impl Router {
         let mut last = None;
         for addr in addrs {
             let seed_host = self.seed.host.clone();
+            let tls = self.manager.profile().tls;
             match self.node(&addr).await {
-                Ok(conn) => match cluster::discover(conn, &seed_host).await {
+                Ok(conn) => match cluster::discover(conn, &seed_host, tls).await {
                     Ok(t) => {
                         let known: Vec<NodeAddr> = t.nodes().map(|n| n.addr.clone()).collect();
                         self.conns.retain(|a, _| known.contains(a) || *a == self.seed);

@@ -38,6 +38,20 @@ struct Target {
     /// it in the known-hosts file of this tool
     #[arg(long, requires = "ssh")]
     ssh_trust: bool,
+    /// Trust the certificates in this PEM file instead of the system's
+    /// trust store (for a rediss:// or valkeys:// URL)
+    #[arg(long)]
+    tls_ca: Option<PathBuf>,
+    /// Client certificate (PEM) for a server that asks for one
+    #[arg(long, requires = "tls_key")]
+    tls_cert: Option<PathBuf>,
+    /// The unencrypted private key (PEM) of --tls-cert
+    #[arg(long, requires = "tls_cert")]
+    tls_key: Option<PathBuf>,
+    /// Do not verify the server's certificate; the same as `#insecure` at
+    /// the end of the URL
+    #[arg(long)]
+    tls_insecure: bool,
 }
 
 impl Target {
@@ -49,12 +63,25 @@ impl Target {
             ssh: None,
             ssh_key: None,
             ssh_trust: false,
+            tls_ca: None,
+            tls_cert: None,
+            tls_key: None,
+            tls_insecure: false,
         }
     }
 
     fn profile(&self) -> Result<Profile> {
         let mut p = Profile::from_url(&self.url)?;
         p.tag = Tag::parse(&self.tag).with_context(|| format!("unknown tag {:?}", self.tag))?;
+        p.tls_files = keyfold_core::TlsFiles {
+            ca: self.tls_ca.clone(),
+            cert: self.tls_cert.clone(),
+            key: self.tls_key.clone(),
+        };
+        if (self.tls_insecure || !p.tls_files.is_empty()) && !p.tls {
+            bail!("the --tls options need a rediss:// or valkeys:// URL");
+        }
+        p.tls_insecure |= self.tls_insecure;
         if let Some(bastion) = &self.ssh {
             use keyfold_core::tunnel::{SshAuth, SshConfig, Tunnel, trust_host_key};
             let secret = std::env::var("KEYFOLD_SSH_PASSWORD").ok().filter(|s| !s.is_empty());

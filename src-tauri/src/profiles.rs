@@ -32,6 +32,9 @@ pub struct StoredProfile {
     pub tls: bool,
     #[serde(default)]
     pub tls_insecure: bool,
+    /// A private CA and a client certificate.
+    #[serde(default)]
+    pub tls_files: StoredTlsFiles,
     /// `dev`, `staging` or `prod`
     pub tag: String,
     /// `fast`, `normal`, `polite`; `None` follows the tag.
@@ -55,6 +58,53 @@ pub struct StoredProfile {
     /// The bastion's password or key passphrase is in the OS keychain.
     #[serde(default)]
     pub ssh_secret_saved: bool,
+}
+
+/// PEM files of a TLS connection, as the paths the user entered. Only the
+/// paths are stored; the files are read at every connect.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredTlsFiles {
+    #[serde(default)]
+    pub ca: Option<String>,
+    #[serde(default)]
+    pub cert: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+impl StoredTlsFiles {
+    fn validated(self, tls: bool) -> Result<StoredTlsFiles, String> {
+        let trim = |p: Option<String>| p.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+        let files = StoredTlsFiles {
+            ca: trim(self.ca),
+            cert: trim(self.cert),
+            key: trim(self.key),
+        };
+        if !tls {
+            return Ok(StoredTlsFiles::default());
+        }
+        if files.cert.is_some() != files.key.is_some() {
+            return Err("a client certificate and its key are given together".into());
+        }
+        Ok(files)
+    }
+
+    fn to_core(&self) -> keyfold_core::TlsFiles {
+        keyfold_core::TlsFiles {
+            ca: self.ca.as_deref().map(expand_home),
+            cert: self.cert.as_deref().map(expand_home),
+            key: self.key.as_deref().map(expand_home),
+        }
+    }
+}
+
+/// `~/` at the start of a path the user typed is their home directory.
+fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(path),
+    }
 }
 
 /// The SSH bastion of a stored connection. Its password or key passphrase
@@ -105,11 +155,7 @@ impl StoredSsh {
 
     /// `~/` in a key path is the user's home directory.
     fn key_file(&self) -> Option<PathBuf> {
-        let path = self.key_path.as_deref()?;
-        Some(match (path.strip_prefix("~/"), std::env::home_dir()) {
-            (Some(rest), Some(home)) => home.join(rest),
-            _ => PathBuf::from(path),
-        })
+        self.key_path.as_deref().map(expand_home)
     }
 }
 
@@ -151,6 +197,7 @@ impl StoredProfile {
         if !self.tls {
             self.tls_insecure = false;
         }
+        self.tls_files = self.tls_files.validated(self.tls)?;
         self.ssh = self.ssh.map(StoredSsh::validated).transpose()?;
         if self.ssh.as_ref().is_none_or(|s| s.auth == "agent") {
             self.ssh_secret_saved = false;
@@ -195,6 +242,7 @@ impl StoredProfile {
             db: self.db,
             tls: self.tls,
             tls_insecure: self.tls_insecure,
+            tls_files: self.tls_files.to_core(),
             tag: Tag::parse(&self.tag).ok_or_else(|| format!("unknown tag {:?}", self.tag))?,
             ephemeral_index: self.ephemeral_index,
             substring_index: false,
@@ -390,6 +438,8 @@ pub struct ProfileInput {
     username: Option<String>,
     tls: bool,
     tls_insecure: bool,
+    #[serde(default)]
+    tls_files: StoredTlsFiles,
     tag: String,
     scan_profile: Option<String>,
     scan_target: String,
@@ -444,6 +494,7 @@ pub async fn profile_save(
             username: profile.username,
             tls: profile.tls,
             tls_insecure: profile.tls_insecure,
+            tls_files: profile.tls_files,
             tag: profile.tag,
             scan_profile: profile.scan_profile.filter(|p| !p.is_empty()),
             scan_target: profile.scan_target,
@@ -766,6 +817,7 @@ mod tests {
             username: Some("browser".into()),
             tls: true,
             tls_insecure: false,
+            tls_files: StoredTlsFiles::default(),
             tag: "staging".into(),
             scan_profile: None,
             scan_target: "auto".into(),
@@ -923,6 +975,42 @@ mod tests {
         assert!(store.upsert(sample("a", "orders")).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tls_files_need_tls_and_a_certificate_needs_its_key() {
+        let files = |ca: &str, cert: &str, key: &str| StoredTlsFiles {
+            ca: Some(ca.into()),
+            cert: Some(cert.into()),
+            key: Some(key.into()),
+        };
+        let with = |tls: bool, f: StoredTlsFiles| StoredProfile {
+            tls,
+            tls_files: f,
+            ..sample("a", "A")
+        };
+        // trimmed, empty means none, `~/` is the home directory
+        let v = with(true, files(" /etc/ca.pem ", " ", "")).validated().unwrap();
+        assert_eq!(
+            v.tls_files,
+            StoredTlsFiles {
+                ca: Some("/etc/ca.pem".into()),
+                cert: None,
+                key: None
+            }
+        );
+        let v = with(true, files("", "~/c.pem", "~/k.pem")).validated().unwrap();
+        let core = v.to_profile_with(None, None, None).unwrap().tls_files;
+        assert_eq!(core.ca, None);
+        assert_eq!(core.cert, std::env::home_dir().map(|h| h.join("c.pem")));
+        assert!(with(true, files("", "c.pem", "")).validated().is_err());
+        assert!(with(true, files("", "", "k.pem")).validated().is_err());
+        // without TLS the paths are dropped, like the insecure switch
+        let v = with(false, files("ca", "c", "k")).validated().unwrap();
+        assert_eq!(v.tls_files, StoredTlsFiles::default());
+        // a file written before the fields existed still loads
+        let old: StoredProfile = serde_json::from_str(r#"{"id":"a","name":"A","host":"h","port":6379,"tag":"dev","tls":true}"#).unwrap();
+        assert_eq!(old.tls_files, StoredTlsFiles::default());
     }
 
     #[test]

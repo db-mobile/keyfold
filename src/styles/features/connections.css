@@ -86,13 +86,13 @@
 }
 
 /* The fields of the SSH tunnel stay in place while it is switched off. */
-.ssh-fields {
+.switched-fields {
   min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
 }
 
-.ssh-fields:disabled {
+.switched-fields:disabled {
   opacity: var(--dim-opacity);
 }

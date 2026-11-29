@@ -219,10 +219,12 @@ impl Topology {
 /// Read the topology from a connected node. `CLUSTER SHARDS` first; when it
 /// is missing or denied, `CLUSTER SLOTS`. `seed_host` replaces an endpoint
 /// the server does not know (`?` or empty), which happens on single-host
-/// setups that never set `cluster-announce-ip`.
-pub async fn discover(conn: &mut Conn, seed_host: &str) -> Result<Topology> {
+/// setups that never set `cluster-announce-ip`. `tls` says which of a
+/// node's two ports is meant: `CLUSTER SHARDS` lists both, `CLUSTER SLOTS`
+/// answers with the kind the asking connection uses.
+pub async fn discover(conn: &mut Conn, seed_host: &str, tls: bool) -> Result<Topology> {
     match conn.raw(&commands::cluster_shards()).await {
-        Ok(v) => parse_shards(&v, seed_host),
+        Ok(v) => parse_shards(&v, seed_host, tls),
         Err(e) if e.is_denied() || is_unknown_subcommand(&e) => {
             let v = conn.raw(&commands::cluster_slots()).await?;
             parse_slots(&v, seed_host)
@@ -273,8 +275,11 @@ fn host_or_seed(text: &str, seed_host: &str) -> String {
 
 /// `CLUSTER SHARDS`: an array of shards, each a map with `slots` (a flat
 /// list of inclusive start/end pairs) and `nodes` (maps with `id`,
-/// `endpoint`/`ip`, `port` or `tls-port`, `role`, `health`).
-pub fn parse_shards(v: &Value, seed_host: &str) -> Result<Topology> {
+/// `endpoint`/`ip`, `port` and `tls-port`, `role`, `health`). A TLS
+/// connection takes the TLS port, a plain one the plain port; a node that
+/// has only the other kind is listed with that, and connecting to it fails
+/// with the reason.
+pub fn parse_shards(v: &Value, seed_host: &str, tls: bool) -> Result<Topology> {
     let Value::Array(shards) = v else {
         return Err(Error::reply("CLUSTER SHARDS", format!("expected an array, got {v:?}")));
     };
@@ -298,7 +303,9 @@ pub fn parse_shards(v: &Value, seed_host: &str) -> Result<Topology> {
                 .iter()
                 .filter_map(|n| {
                     let f: BTreeMap<String, Value> = pairs(n).into_iter().collect();
-                    let port = f.get("port").and_then(int).or_else(|| f.get("tls-port").and_then(int))?;
+                    let port = |name: &str| f.get(name).and_then(int).filter(|p| *p > 0);
+                    let (first, second) = if tls { ("tls-port", "port") } else { ("port", "tls-port") };
+                    let port = port(first).or_else(|| port(second))?;
                     let host = f
                         .get("endpoint")
                         .map(value_text)
@@ -420,7 +427,7 @@ mod tests {
                 (bulk("nodes"), Value::Array(vec![node("b", 7001, "master", "online")])),
             ]),
         ]);
-        let t = parse_shards(&shards, "seed.local").unwrap();
+        let t = parse_shards(&shards, "seed.local", false).unwrap();
         assert_eq!(t.shards.len(), 2);
         assert_eq!(t.shards[0].primary().unwrap().addr.to_string(), "10.0.0.1:7000");
         assert!(!t.shards[0].replicas().next().unwrap().online);
@@ -454,7 +461,40 @@ mod tests {
     }
 
     fn parse_slots_or_shards(v: &Value) -> Topology {
-        parse_shards(v, "seed.local").unwrap()
+        parse_shards(v, "seed.local", false).unwrap()
+    }
+
+    #[test]
+    fn a_tls_connection_takes_the_tls_port_of_a_node() {
+        let node = |fields: &[(&str, i64)]| {
+            let mut f = vec![
+                bulk("id"),
+                bulk("x"),
+                bulk("endpoint"),
+                bulk("10.0.0.1"),
+                bulk("role"),
+                bulk("master"),
+            ];
+            for (name, port) in fields {
+                f.push(bulk(name));
+                f.push(Value::Int(*port));
+            }
+            Value::Array(vec![Value::Array(vec![
+                bulk("slots"),
+                Value::Array(vec![Value::Int(0), Value::Int(16383)]),
+                bulk("nodes"),
+                Value::Array(vec![Value::Array(f)]),
+            ])])
+        };
+        let port = |v: &Value, tls: bool| parse_shards(v, "seed", tls).unwrap().shards[0].primary().unwrap().addr.port;
+        let both = node(&[("port", 6379), ("tls-port", 6380)]);
+        assert_eq!(port(&both, false), 6379);
+        assert_eq!(port(&both, true), 6380);
+        // a node with one kind only is listed with it either way
+        assert_eq!(port(&node(&[("tls-port", 6380)]), false), 6380);
+        assert_eq!(port(&node(&[("port", 6379)]), true), 6379);
+        // a disabled plain port is reported as 0
+        assert_eq!(port(&node(&[("port", 0), ("tls-port", 6380)]), false), 6380);
     }
 
     #[test]

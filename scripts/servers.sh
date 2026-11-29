@@ -11,6 +11,10 @@
 # resolution on the bastion. The bastion is on the host network, so it also
 # reaches the cluster's announced addresses.
 #
+# For the TLS tests one more container runs two servers that speak TLS
+# only, with a certificate signed by a throwaway CA (target/test-tls): one
+# that takes any client and one that wants a client certificate.
+#
 # Usage: scripts/servers.sh start <image>   prints the env the tests read
 #        scripts/servers.sh stop
 #        scripts/servers.sh env              prints the env again
@@ -22,11 +26,17 @@ CLUSTER_BASE=$((PORT + 10))
 CLUSTER_NODES=6
 SSH_PORT=$((PORT + 32))
 SSH_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/test-ssh"
+TLS_PORT=$((PORT + 2))
+MTLS_PORT=$((PORT + 3))
+TLS_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/test-tls"
 
 env_lines() {
   echo "KEYFOLD_TEST_URL=redis://127.0.0.1:${PORT}/15"
   echo "KEYFOLD_TEST_REPLICA=1"
   echo "KEYFOLD_TEST_CLUSTER_URL=redis://127.0.0.1:${CLUSTER_BASE}/0"
+  echo "KEYFOLD_TEST_TLS_URL=rediss://127.0.0.1:${TLS_PORT}/15"
+  echo "KEYFOLD_TEST_MTLS_URL=rediss://127.0.0.1:${MTLS_PORT}/15"
+  echo "KEYFOLD_TEST_TLS_DIR=${TLS_DIR}"
   if [ -f "$SSH_DIR/id_ed25519" ]; then
     echo "KEYFOLD_TEST_SSH=tunnel@127.0.0.1:${SSH_PORT}"
     echo "KEYFOLD_TEST_SSH_KEY=${SSH_DIR}/id_ed25519"
@@ -36,8 +46,8 @@ env_lines() {
 }
 
 stop() {
-  rm -rf "$SSH_DIR"
-  for n in keyfold-srv-primary keyfold-srv-replica keyfold-srv-cluster keyfold-srv-inner keyfold-srv-ssh; do
+  rm -rf "$SSH_DIR" "$TLS_DIR"
+  for n in keyfold-srv-tls keyfold-srv-primary keyfold-srv-replica keyfold-srv-cluster keyfold-srv-inner keyfold-srv-ssh; do
     docker rm -f "$n" >/dev/null 2>&1 || true
   done
 }
@@ -81,9 +91,55 @@ start_bastion() {
   rm -rf "$SSH_DIR"
 }
 
+# A CA, a server certificate for 127.0.0.1 and localhost, and a client
+# certificate, all valid for a day. The keys are test material and world
+# readable so the server in the container can read them.
+make_certs() {
+  mkdir -p "$TLS_DIR"
+  (
+    cd "$TLS_DIR"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=keyfold test ca" \
+      -keyout ca.key -out ca.crt 2>/dev/null
+    for who in server client; do
+      openssl req -newkey rsa:2048 -nodes -subj "/CN=keyfold test $who" \
+        -keyout "$who.key" -out "$who.csr" 2>/dev/null
+      printf 'subjectAltName=IP:127.0.0.1,DNS:localhost\n' > "$who.ext"
+      openssl x509 -req -in "$who.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 \
+        -extfile "$who.ext" -out "$who.crt" 2>/dev/null
+    done
+    chmod 644 ./*.key
+  )
+}
+
+start_tls() {
+  local image=$1
+  make_certs
+  docker run -d --rm --name keyfold-srv-tls --network host -v "$TLS_DIR:/tls:ro" "$image" sh -c '
+    srv=$(command -v valkey-server || command -v redis-server)
+    common="--port 0 --bind 127.0.0.1 --save \"\" --appendonly no --tls-cert-file /tls/server.crt --tls-key-file /tls/server.key --tls-ca-cert-file /tls/ca.crt"
+    eval $srv $common --tls-port '"$TLS_PORT"' --tls-auth-clients no --daemonize yes --logfile /tmp/tls.log
+    eval exec $srv $common --tls-port '"$MTLS_PORT"' --tls-auth-clients yes' >/dev/null
+}
+
+wait_tls() {
+  local port
+  for port in "$TLS_PORT" "$MTLS_PORT"; do
+    for _ in $(seq 1 100); do
+      if docker exec keyfold-srv-tls sh -c "\$(command -v valkey-cli || command -v redis-cli) --tls --cacert /tls/ca.crt --cert /tls/client.crt --key /tls/client.key -p $port ping" 2>/dev/null | grep -q PONG; then
+        continue 2
+      fi
+      sleep 0.2
+    done
+    echo "the TLS server on $port did not answer" >&2
+    docker logs keyfold-srv-tls >&2 || true
+    return 1
+  done
+}
+
 start() {
   local image=$1
   stop
+  start_tls "$image"
   docker run -d --rm --name keyfold-srv-primary --network host "$image" \
     sh -c 'exec $(command -v valkey-server || command -v redis-server) --port '"$PORT"' --bind 127.0.0.1 --save "" --appendonly no' >/dev/null
   docker run -d --rm --name keyfold-srv-replica --network host "$image" \
@@ -107,6 +163,7 @@ start() {
   wait_pong keyfold-srv-primary "$PORT"
   wait_pong keyfold-srv-replica "$REPLICA_PORT"
   wait_pong keyfold-srv-cluster "$CLUSTER_BASE"
+  wait_tls
   # the replica must have synced, and the cluster must have converged
   for _ in $(seq 1 100); do
     if docker exec keyfold-srv-primary sh -c "command -v valkey-cli >/dev/null && valkey-cli -p $PORT info replication || redis-cli -p $PORT info replication" 2>/dev/null | grep -q "state=online"; then

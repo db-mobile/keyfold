@@ -5,6 +5,7 @@
 //! Topology lives in [`crate::cluster`] and routing in [`crate::route`]; the
 //! crate's cluster abstraction is deliberately not used (CONCEPT 10.1).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use redis::aio::MultiplexedConnection;
@@ -122,6 +123,8 @@ pub struct Profile {
     pub tls: bool,
     /// Skip certificate verification. Only for explicit user choice.
     pub tls_insecure: bool,
+    /// A private CA and a client certificate, as files.
+    pub tls_files: TlsFiles,
     pub tag: Tag,
     /// `None` means "follow the tag": on for prod, off otherwise.
     pub ephemeral_index: Option<bool>,
@@ -137,6 +140,43 @@ pub struct Profile {
     pub index_mode: Option<IndexMode>,
     /// Reach the server through this SSH bastion (CONCEPT 8).
     pub ssh: Option<crate::tunnel::SshConfig>,
+}
+
+/// PEM files for a TLS connection, read each time a connection is opened.
+/// They apply to every node of the profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TlsFiles {
+    /// Certificates to trust instead of the system's trust store.
+    pub ca: Option<PathBuf>,
+    /// The client certificate (chain) the server asks for, with `key`.
+    pub cert: Option<PathBuf>,
+    /// The unencrypted private key of `cert`.
+    pub key: Option<PathBuf>,
+}
+
+impl TlsFiles {
+    pub fn is_empty(&self) -> bool {
+        self.ca.is_none() && self.cert.is_none() && self.key.is_none()
+    }
+
+    /// What the files hold, or `None` when none is named.
+    fn read(&self) -> Result<Option<redis::TlsCertificates>> {
+        if self.is_empty() {
+            return Ok(None);
+        }
+        let read =
+            |what: &str, path: &PathBuf| std::fs::read(path).map_err(|e| Error::Config(format!("the {what} {}: {e}", path.display())));
+        let client_tls = match (&self.cert, &self.key) {
+            (Some(cert), Some(key)) => Some(redis::ClientTlsConfig {
+                client_cert: read("client certificate", cert)?,
+                client_key: read("client key", key)?,
+            }),
+            (None, None) => None,
+            _ => return Err(Error::Config("a client certificate and its key are given together".into())),
+        };
+        let root_cert = self.ca.as_ref().map(|p| read("CA file", p)).transpose()?;
+        Ok(Some(redis::TlsCertificates { client_tls, root_cert }))
+    }
 }
 
 /// Id of a profile that exists only as a URL (CLI, quick connect).
@@ -169,6 +209,7 @@ impl Profile {
             db,
             tls,
             tls_insecure,
+            tls_files: TlsFiles::default(),
             tag: Tag::Dev,
             ephemeral_index: None,
             substring_index: false,
@@ -343,8 +384,7 @@ impl ConnectionManager {
         node: &NodeAddr,
         push: Option<tokio::sync::mpsc::UnboundedSender<redis::PushInfo>>,
     ) -> Result<Conn> {
-        let info = self.profile.connection_info(protocol, node, self.profile.db);
-        let client = redis::Client::open(info)?;
+        let client = self.client(protocol, node)?;
         let mut config = AsyncConnectionConfig::new()
             .set_connection_timeout(Some(self.connect_timeout))
             .set_response_timeout(Some(self.response_timeout));
@@ -374,11 +414,24 @@ impl ConnectionManager {
     /// place a typed client API is used instead of a raw command; the
     /// commands it sends are listed in `docs/commands.md`.
     pub fn pubsub_client(&self, node: &NodeAddr) -> Result<redis::Client> {
-        Ok(redis::Client::open(self.profile.connection_info(
-            ProtocolVersion::RESP2,
-            node,
-            self.profile.db,
-        ))?)
+        self.client(ProtocolVersion::RESP2, node)
+    }
+
+    /// The crate's client for `node`: the one place an address, the
+    /// credentials and the TLS files of the profile come together.
+    fn client(&self, protocol: ProtocolVersion, node: &NodeAddr) -> Result<redis::Client> {
+        if self.profile.tls {
+            // rustls takes its crypto provider from the process; without
+            // one the first handshake panics. An error only says that one
+            // is installed already.
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
+        let info = self.profile.connection_info(protocol, node, self.profile.db);
+        match self.profile.tls_files.read()? {
+            Some(_) if !self.profile.tls => Err(Error::Config("a CA file or client certificate needs TLS".into())),
+            Some(certs) => Ok(redis::Client::build_with_tls(info, certs)?),
+            None => Ok(redis::Client::open(info)?),
+        }
     }
 }
 

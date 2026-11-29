@@ -239,6 +239,23 @@ function Editor(props: EditorProps) {
             </div>
           </label>
         </div>
+        {/* always present, so switching TLS does not resize the dialog */}
+        <fieldset class="form-stack switched-fields" disabled={m.tlsOff()}>
+          <div class="form-row">
+            <label class="form-group grow">
+              <span class="form-label">CA file</span>
+              <input class="entry monospace" value={m.d().tlsFiles.ca ?? ""} onInput={(e) => m.setTlsCa(e.currentTarget.value)} placeholder="The system's trust store" spellcheck={false} />
+            </label>
+            <label class="form-group grow">
+              <span class="form-label">Client certificate</span>
+              <input class="entry monospace" value={m.d().tlsFiles.cert ?? ""} onInput={(e) => m.setTlsCert(e.currentTarget.value)} placeholder="None" spellcheck={false} />
+            </label>
+            <label class="form-group grow">
+              <span class="form-label">Client key</span>
+              <input class="entry monospace" value={m.d().tlsFiles.key ?? ""} onInput={(e) => m.setTlsKey(e.currentTarget.value)} placeholder="PEM, not encrypted" spellcheck={false} />
+            </label>
+          </div>
+        </fieldset>
         <div class="boxed-list">
           <label class="row">
             <div class="row-content">
@@ -251,7 +268,7 @@ function Editor(props: EditorProps) {
           </label>
         </div>
         {/* always present, so switching the tunnel does not resize the dialog */}
-        <fieldset class="form-stack ssh-fields" disabled={m.sshOff()}>
+        <fieldset class="form-stack switched-fields" disabled={m.sshOff()}>
           <div class="form-row">
             <label class="form-group grow">
               <span class="form-label">SSH host</span>

@@ -103,6 +103,7 @@ describe("the editor", () => {
       username: null,
       tls: false,
       tlsInsecure: false,
+      tlsFiles: { ca: null, cert: null, key: null },
       tag: "prod",
       scanProfile: null,
       scanTarget: "replica",
@@ -200,6 +201,21 @@ describe("the editor", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.profileSave).toHaveBeenCalled());
     expect(api.profileSave.mock.calls[0][1]).toBe("");
+  });
+
+  it("takes the certificate files only with TLS", async () => {
+    const { api, user } = manager();
+    await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
+    const dialog = await editor();
+    expect(field(dialog, "CA file")).toBeDisabled();
+    await user.click(within(dialog).getByRole("switch", { name: "TLS" }));
+    await user.type(field(dialog, "CA file"), "~/ca.pem");
+    await user.type(field(dialog, "Client certificate"), "~/client.pem");
+    await user.type(field(dialog, "Client key"), "~/client.key");
+    await user.clear(field(dialog, "CA file"));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
+    expect(api.profileSave.mock.calls[0][0].tlsFiles).toEqual({ ca: null, cert: "~/client.pem", key: "~/client.key" });
   });
 
   it("sends the tunnel only while it is switched on", async () => {

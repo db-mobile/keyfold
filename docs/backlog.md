@@ -66,7 +66,7 @@ that left it open and what it would take.
   but not offered in the UI.
 - Re-routing a running cluster scan after a failover: the node's task
   fails and a rescan picks up the new topology (step eight).
-- Sentinel discovery and per-node TLS parameters (step eight).
+- Sentinel discovery (step eight).
 - Index modes (CONCEPT 7) are built since 2026-11-22. Still open: a session
   in mode "none" opens empty index files in the temp directory instead of
   none at all; the sample of an on-demand index runs once (no "sample
@@ -140,7 +140,11 @@ that left it open and what it would take.
 
 - Screenshots of the headless app fail on this desktop (X `get_image`);
   smokes rely on the backend log.
-- Sentinel, TLS parameters, Unix sockets (`Profile::from_url` refuses them).
+- Sentinel, Unix sockets (`Profile::from_url` refuses them).
+- TLS takes a CA file and a client certificate since 2026-11-29. Still
+  open: a server name that differs from the host connected to (the client
+  crate has no override), an encrypted client key, and a cluster whose
+  nodes need different certificates.
 - SSH tunnels exist since 2026-11-22 for stored connections. Still open:
   `~/.ssh/config`, `ProxyJump` chains, certificates and keyboard-interactive
   logins; the SSH agent on Windows; a tunnel for quick connect by URL; a

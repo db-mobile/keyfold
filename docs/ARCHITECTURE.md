@@ -70,7 +70,12 @@ polite profile and an in-memory index.
 
 Live-server tests need `KEYFOLD_TEST_URL` (the database is flushed);
 the replica and cluster tests also need `KEYFOLD_TEST_REPLICA=1` and
-`KEYFOLD_TEST_CLUSTER_URL`, which `scripts/servers.sh` prints:
+`KEYFOLD_TEST_CLUSTER_URL`, and the TLS tests `KEYFOLD_TEST_TLS_URL`,
+`KEYFOLD_TEST_MTLS_URL` and `KEYFOLD_TEST_TLS_DIR`, all of which
+`scripts/servers.sh` prints. A test whose server is not named skips
+itself; with `KEYFOLD_EXPECT_REACH=1`, which `scripts/matrix.sh` and CI
+set, it fails instead, so a server that did not start cannot pass as a
+green run:
 
 ```sh
 KEYFOLD_TEST_URL=redis://127.0.0.1:6379/15 cargo test --workspace
@@ -297,6 +302,23 @@ typed and its reply read (CONCEPT 8). The path of one line, all of it in
 unsent, and only a second call carrying the confirmation sends it. Without
 `COMMAND` in the user's ACL the console still works by name. History is
 kept in memory only.
+
+### TLS
+
+A profile with TLS trusts the system's certificates, or the ones in its CA
+file instead, and can present a client certificate with an unencrypted
+key. The three are paths on the profile (`TlsFiles`), read each time a
+connection is opened, so a renewed certificate needs no edit; nothing of
+them goes to the keychain. `ConnectionManager::client` is the one place a
+client of the crate is built, for ordinary and subscription connections
+alike, so every node of a cluster and every replica gets the same files.
+"Skip certificate verification" needs the crate's `tls-rustls-insecure`
+feature, and rustls needs a crypto provider installed by the application
+(ring, which russh builds anyway); `crates/core/tests/tls.rs` covers both
+against a server with a private CA and one that demands a client
+certificate. On a cluster, `CLUSTER SHARDS` lists a node's plain and TLS
+port; a TLS profile takes the TLS one. The CLI has `--tls-ca`,
+`--tls-cert`, `--tls-key` and `--tls-insecure`.
 
 ### SSH tunnels
 
@@ -597,7 +619,8 @@ results on the server, editing binary values, typing a key name or a
 pattern that is not UTF-8,
 type conversion of a key, pattern deletes while a scan runs (the scan owns
 the writer; the offer is hidden meanwhile), an undo, sentinel discovery,
-TLS parameters per node, a node tag on index rows (the owning node follows
+a TLS server name that differs from the host, an encrypted client key,
+a node tag on index rows (the owning node follows
 from the slot, so it is derived instead of stored), re-routing a running
 scan after a failover (the scan fails on that node and a rescan picks the
 new topology), and a per-node view of key-event throughput. The tree

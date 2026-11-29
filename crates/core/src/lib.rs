@@ -36,7 +36,7 @@ pub mod value;
 
 pub use capability::{Capabilities, CommandState, ServerKind};
 pub use cluster::{NodeAddr, Role, Topology};
-pub use connection::{Conn, ConnectionManager, IndexMode, Profile, ScanTarget, Tag};
+pub use connection::{Conn, ConnectionManager, IndexMode, Profile, ScanTarget, Tag, TlsFiles};
 pub use error::{Error, Result};
 pub use index::{Anchors, Index, IndexOptions, Location, Node, Row, ScanState, ScanStatus, SearchPage, Sort};
 pub use route::{Databases, Router};

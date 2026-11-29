@@ -17,6 +17,9 @@ tracing.workspace = true
 regex.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+# the redis crate leaves the choice of a crypto provider to the application;
+# ring is the one russh already builds
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"

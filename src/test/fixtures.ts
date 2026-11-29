@@ -94,6 +94,7 @@ export const storedProfile = (over: Partial<StoredProfile> = {}): StoredProfile 
   username: null,
   tls: false,
   tlsInsecure: false,
+  tlsFiles: { ca: null, cert: null, key: null },
   tag: "dev",
   scanProfile: null,
   scanTarget: "auto",

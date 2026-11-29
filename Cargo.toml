@@ -12,7 +12,7 @@ repository = "https://github.com/db-mobile/keyfold"
 
 [workspace.dependencies]
 keyfold-core = { path = "crates/core" }
-redis = { version = "1.8", default-features = false, features = ["tokio-comp", "tokio-rustls-comp"] }
+redis = { version = "1.8", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
 thiserror = "2"

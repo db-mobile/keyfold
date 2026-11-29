@@ -110,6 +110,15 @@ export interface HostKey {
   openssh: string;
 }
 
+/// PEM files of a TLS connection, as paths; `null` is "none".
+export interface TlsFiles {
+  /// Certificates to trust instead of the system's.
+  ca: string | null;
+  /// The client certificate and its unencrypted key, given together.
+  cert: string | null;
+  key: string | null;
+}
+
 /// What the connection editor sends; `id: null` creates a profile.
 export interface ProfileInput {
   id: string | null;
@@ -121,6 +130,7 @@ export interface ProfileInput {
   username: string | null;
   tls: boolean;
   tlsInsecure: boolean;
+  tlsFiles: TlsFiles;
   tag: "dev" | "staging" | "prod";
   /// `null` follows the tag.
   scanProfile: ScanProfile | null;
