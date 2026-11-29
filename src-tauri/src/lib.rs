@@ -303,6 +303,7 @@ struct MetaDto {
 /// (`fast|normal|polite`, `auto|primary|replica`); `index_mode` is `full`,
 /// `onDemand` or `none`, and decided by the database's size when absent.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn connect(
     app: AppHandle,
     sessions: State<'_, Sessions>,
@@ -311,12 +312,25 @@ async fn connect(
     profile: Option<String>,
     target: Option<String>,
     index_mode: Option<String>,
+    ssh: Option<String>,
 ) -> Result<ConnectionDto, String> {
     let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
     let t = std::time::Instant::now();
     let index_mode = mode_from(index_mode.as_deref())?;
-    let session = Arc::new(Session::open(id, &url, &tag, index_mode, cache_dir).await?);
+    // "[user@]host[:port]" or an alias of ~/.ssh/config: the login goes as
+    // ssh's would, and asks at the window for what it needs
+    let ssh = match ssh.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(bastion) => {
+            use keyfold_core::ssh_config::{Local, Spec, resolve};
+            let spec = Spec::parse(bastion, keyfold_core::tunnel::SshAuth::Agent).map_err(|e| e.to_string())?;
+            let mut config = resolve(&spec, &Local::of_this_user(true)).map_err(|e| e.to_string())?;
+            config.known_hosts = Some(profiles::known_hosts_file(&app)?);
+            Some(config)
+        }
+    };
+    let session = Arc::new(Session::open(id, &url, &tag, index_mode, ssh, cache_dir).await?);
     {
         let mut opts = session.scan_options.lock().map_err(|_| "options poisoned")?;
         if let Some(p) = profile.as_deref().filter(|p| !p.is_empty()) {
@@ -995,6 +1009,9 @@ fn memory_stats() -> memory::MemoryStats {
 struct StartupOptions {
     /// `KEYFOLD_AUTOCONNECT=<url>` connects on launch (development aid).
     autoconnect: Option<String>,
+    /// `KEYFOLD_AUTOCONNECT_SSH=<[user@]host[:port]>` sends that connect
+    /// through a bastion and accepts its host key.
+    autoconnect_ssh: Option<String>,
     tag: String,
     /// `KEYFOLD_AUTOEXPAND=<prefix>` expands that tree level after the
     /// root loads, which exercises folding in a headless run.
@@ -1051,6 +1068,7 @@ struct StartupOptions {
 fn startup_options() -> StartupOptions {
     StartupOptions {
         autoconnect: std::env::var("KEYFOLD_AUTOCONNECT").ok().filter(|s| !s.is_empty()),
+        autoconnect_ssh: std::env::var("KEYFOLD_AUTOCONNECT_SSH").ok().filter(|s| !s.is_empty()),
         tag: std::env::var("KEYFOLD_AUTOCONNECT_TAG").unwrap_or_else(|_| "dev".into()),
         autoexpand: std::env::var("KEYFOLD_AUTOEXPAND").ok().filter(|s| !s.is_empty()),
         autosort: std::env::var("KEYFOLD_AUTOSORT").ok().filter(|s| !s.is_empty()),
@@ -1117,6 +1135,7 @@ pub fn run() {
                 .with_state_flags(window_state_flags())
                 .build(),
         )
+        .plugin(tauri_plugin_dialog::init())
         .manage(Sessions::default())
         .setup(|app| {
             // stored connections live in the app data dir (CONCEPT 3.4)
@@ -1211,6 +1230,9 @@ pub fn run() {
             profiles::profile_from_url,
             profiles::connect_profile,
             profiles::ssh_trust,
+            profiles::ssh_known_hosts,
+            profiles::ssh_forget,
+            profiles::choose_file,
             prompts::connect_answer
         ])
         .build(tauri::generate_context!())

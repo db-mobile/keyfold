@@ -81,7 +81,7 @@ Most key browsers load pages of `SCAN` results into the window and stop being us
 - **Sentinel.** Name the sentinels and the primary; Keyfold asks them where it is and follows a failover.
 - **Unix sockets** for a server on the same machine (`unix:///run/valkey/valkey.sock`).
 - **TLS** with the system's trust store or your own CA file, and a client certificate for servers that ask for one.
-- **SSH tunnels.** A stored connection can go through a bastion host, with the SSH agent, a key file (and its certificate), a password or the server's own questions (one-time codes). A passphrase or password you do not want stored is asked for when you connect. Aliases and `ProxyJump` chains from `~/.ssh/config` work as they do in `ssh`. Cluster nodes and replicas are reached through the same tunnel, and the bastion's host key is shown before it is trusted.
+- **SSH tunnels.** A connection can go through a bastion host, with the SSH agent, a key file (and its certificate), a password or the server's own questions (one-time codes). A passphrase or password you do not want stored is asked for when you connect. Aliases and `ProxyJump` chains from `~/.ssh/config` work as they do in `ssh`. Cluster nodes and replicas are reached through the same tunnel, and the bastion's host key is shown before it is trusted.
 
 ### Look and feel
 
@@ -165,6 +165,15 @@ keyfold tree   <index> "user:" --sort numeric --limit 20 # one level of the tree
 keyfold search <index> "user:42:*" --count               # glob, substring or regex
 keyfold delete <index> "cache:2024-01-*" --url <url>     # preview; add --yes to delete
 keyfold watch  redis://127.0.0.1:6379/0 --seconds 30     # keyspace notifications
+```
+
+Every command that takes a URL also takes the ways to reach it:
+
+```bash
+keyfold info rediss://db.internal:6380/0 --tls-ca ca.pem --tls-cert client.pem --tls-key client.key
+keyfold info unix:///run/valkey/valkey.sock
+keyfold info redis://orders/0 --sentinel s1:26379 --sentinel s2:26379  # "orders" is the primary's name
+keyfold info redis://10.0.0.5:6379/0 --ssh prod-bastion                # an alias of ~/.ssh/config, jump hosts included
 ```
 
 Build it with `cargo build --release --bin keyfold`.

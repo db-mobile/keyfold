@@ -113,6 +113,14 @@ export interface SshSettings {
   jump: string | null;
 }
 
+/// An SSH host whose key the user accepted.
+export interface TrustedHost {
+  host: string;
+  port: number;
+  /// `SHA256:...`
+  fingerprint: string;
+}
+
 /// A question the backend asks while it connects, to be answered with
 /// `connectAnswer`.
 export interface ConnectPrompt {
@@ -584,6 +592,7 @@ export interface MemoryStats {
 
 export interface StartupOptions {
   autoconnect: string | null;
+  autoconnectSsh: string | null;
   tag: string;
   autoexpand: string | null;
   autosort: string | null;
@@ -611,8 +620,9 @@ export interface OrphanIndex {
 export const api = {
   log: (level: "info" | "warn" | "error", message: string) => invoke<void>("app_log", { level, message }).catch(() => {}),
   startupOptions: () => invoke<StartupOptions>("startup_options"),
-  connect: (url: string, tag: string, profile: ScanProfile | null = null, target: ScanTarget | null = null, indexMode: string | null = null) =>
-    invoke<Connection>("connect", { url, tag, profile, target, indexMode }),
+  /// `ssh`: `[user@]host[:port]` or an alias of `~/.ssh/config` to go through.
+  connect: (url: string, tag: string, profile: ScanProfile | null = null, target: ScanTarget | null = null, indexMode: string | null = null, ssh: string | null = null) =>
+    invoke<Connection>("connect", { url, tag, profile, target, indexMode, ssh }),
   profilesList: () => invoke<StoredProfile[]>("profiles_list"),
   /// Index folders no stored connection owns (connects by URL leave them).
   indexesOrphans: () => invoke<OrphanIndex[]>("indexes_orphans"),
@@ -623,6 +633,12 @@ export const api = {
     invoke<Omit<StoredProfile, "indexBytes">>("profile_save", { profile, password, sshSecret, sentinelSecret }),
   /// Record an SSH host key the user read and accepted.
   sshTrust: (key: HostKey) => invoke<void>("ssh_trust", { key }),
+  /// The SSH hosts the app trusts on the user's word.
+  sshKnownHosts: () => invoke<TrustedHost[]>("ssh_known_hosts"),
+  /// Forget one: its key is asked about again at the next connect.
+  sshForget: (host: string, port: number) => invoke<void>("ssh_forget", { host, port }),
+  /// The desktop's file dialog; `null` when it was closed without a choice.
+  chooseFile: (title: string) => invoke<string | null>("choose_file", { title }),
   /// Answer a `connect:prompt`: the fields in order, or `null` to decline.
   connectAnswer: (id: number, answers: string[] | null) => invoke<void>("connect_answer", { id, answers }),
   onConnectPrompt: (handler: (p: ConnectPrompt) => void): Promise<UnlistenFn> => listen<ConnectPrompt>("connect:prompt", (e) => handler(e.payload)),

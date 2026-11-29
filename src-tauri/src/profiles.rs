@@ -965,7 +965,7 @@ pub async fn connect_profile(
 
 /// SSH host keys the user accepted live in the app's own file (CONCEPT
 /// 3.4); the user's `~/.ssh/known_hosts` is read, never written.
-fn known_hosts_file(app: &AppHandle) -> Result<PathBuf, String> {
+pub fn known_hosts_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("known_hosts"))
 }
 
@@ -998,6 +998,69 @@ pub async fn ssh_trust(app: AppHandle, key: HostKeyInput) -> Result<(), String> 
         Ok(())
     })
     .await
+}
+
+/// A host whose SSH key the user accepted, for the list in the preferences.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedHostDto {
+    host: String,
+    port: u16,
+    fingerprint: String,
+}
+
+/// The SSH hosts the app trusts on the user's word (its own file; the
+/// user's `~/.ssh/known_hosts` is not listed, the app never writes it).
+#[tauri::command]
+pub async fn ssh_known_hosts(app: AppHandle) -> Result<Vec<TrustedHostDto>, String> {
+    let file = known_hosts_file(&app)?;
+    blocking(move || {
+        let hosts = keyfold_core::tunnel::trusted_hosts(&file).map_err(|e| e.to_string())?;
+        Ok(hosts
+            .into_iter()
+            .map(|h| TrustedHostDto {
+                host: h.host,
+                port: h.port,
+                fingerprint: h.fingerprint,
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Forget a trusted SSH host: its key is asked about again at the next
+/// connect. This is how a key that was replaced on purpose is let in.
+#[tauri::command]
+pub async fn ssh_forget(app: AppHandle, host: String, port: u16) -> Result<(), String> {
+    let file = known_hosts_file(&app)?;
+    blocking(move || {
+        let removed = keyfold_core::tunnel::forget_host_key(&file, &host, port).map_err(|e| e.to_string())?;
+        tracing::info!(%host, port, removed, "ssh host key forgotten");
+        Ok(())
+    })
+    .await
+}
+
+/// Let the user pick a file (a key, a certificate) and return its path.
+/// The webview gets the path as text and reads nothing itself.
+#[tauri::command]
+pub async fn choose_file(app: AppHandle, title: String) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().set_title(title);
+    // keys and certificates are usually where ssh keeps its own
+    if let Some(home) = std::env::home_dir() {
+        let ssh = home.join(".ssh");
+        dialog = dialog.set_directory(if ssh.is_dir() { ssh } else { home });
+    }
+    dialog.pick_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx.await.map_err(|_| "the file dialog went away".to_string())?;
+    match picked {
+        None => Ok(None),
+        Some(file) => Ok(Some(file.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned())),
+    }
 }
 
 /// Keep a header change to the scan options on the stored profile, when

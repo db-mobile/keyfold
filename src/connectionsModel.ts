@@ -10,7 +10,7 @@ export type Draft = ProfileInput & { passwordSaved: boolean; sshSecretSaved: boo
 export type SavedProfile = Omit<StoredProfile, "indexBytes">;
 
 export interface ConnectionsProps {
-  onConnect: (url: string, tag: string, profile: ScanProfile | null, target: ScanTarget, indexMode: IndexMode | null) => Promise<void>;
+  onConnect: (url: string, tag: string, profile: ScanProfile | null, target: ScanTarget, indexMode: IndexMode | null, ssh: string | null) => Promise<void>;
   onConnectProfile: (id: string) => Promise<void>;
   error: string | null;
   onPreferences: () => void;
@@ -182,6 +182,12 @@ export function createEditorModel(props: EditorProps) {
   const [busy, setBusy] = createSignal(false);
   const set = (patch: Partial<Draft>) => setD({ ...d(), ...patch });
 
+  const choose = (title: string, take: (path: string) => void) =>
+    void api
+      .chooseFile(title)
+      .then((path) => path !== null && take(path))
+      .catch((e) => setError(String(e)));
+
   const fill = async () => {
     setError(null);
     try {
@@ -276,6 +282,12 @@ export function createEditorModel(props: EditorProps) {
     setSshPort: (port: string) => setSsh({ port: port.trim() === "" ? null : Number(port) }),
     setSshCertPath: (certPath: string) => setSsh({ certPath: certPath || null }),
     setSshJump: (jump: string) => setSsh({ jump: jump || null }),
+    // the desktop's file dialog fills a path field; closing it changes nothing
+    chooseTlsCa: () => choose("CA file", (ca) => set({ tlsFiles: { ...d().tlsFiles, ca } })),
+    chooseTlsCert: () => choose("Client certificate", (cert) => set({ tlsFiles: { ...d().tlsFiles, cert } })),
+    chooseTlsKey: () => choose("Client key", (key) => set({ tlsFiles: { ...d().tlsFiles, key } })),
+    chooseSshKey: () => choose("SSH key file", (keyPath) => setSsh({ keyPath })),
+    chooseSshCert: () => choose("SSH certificate", (certPath) => setSsh({ certPath })),
     setSshUseConfig: (useConfig: boolean) => setSsh({ useConfig }),
     // what the configuration file can fill in is said in the empty field
     sshPortHint: () => ((d().ssh ?? sshDraft).useConfig ? "Config, 22" : "22"),
@@ -326,13 +338,14 @@ export function createQuickConnectModel(props: QuickConnectProps) {
   const [profile, setProfile] = createSignal<ScanProfile | "">("");
   const [target, setTarget] = createSignal<ScanTarget>("auto");
   const [indexMode, setIndexMode] = createSignal<IndexMode | "">("");
+  const [ssh, setSsh] = createSignal("");
   const [busy, setBusy] = createSignal(false);
 
   const submit = async (e: Event) => {
     e.preventDefault();
     setBusy(true);
     try {
-      await props.onConnect(url(), tag(), profile() || null, target(), indexMode() || null);
+      await props.onConnect(url(), tag(), profile() || null, target(), indexMode() || null, ssh().trim() || null);
     } finally {
       setBusy(false);
     }
@@ -345,6 +358,8 @@ export function createQuickConnectModel(props: QuickConnectProps) {
     target,
     indexMode,
     busy,
+    ssh,
+    setSsh,
     setUrl,
     setTag,
     setIndexMode: (value: string) => setIndexMode(value as IndexMode | ""),

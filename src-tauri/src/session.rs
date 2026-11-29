@@ -277,10 +277,18 @@ pub struct Session {
 }
 
 impl Session {
-    pub async fn open(id: u32, url: &str, tag: &str, index_mode: Option<IndexMode>, cache_dir: PathBuf) -> Result<Session, String> {
+    pub async fn open(
+        id: u32,
+        url: &str,
+        tag: &str,
+        index_mode: Option<IndexMode>,
+        ssh: Option<keyfold_core::tunnel::SshConfig>,
+        cache_dir: PathBuf,
+    ) -> Result<Session, String> {
         let mut profile = Profile::from_url(url).map_err(|e| e.to_string())?;
         profile.tag = Tag::parse(tag).ok_or_else(|| format!("unknown tag {tag:?}"))?;
         profile.index_mode = index_mode;
+        profile.ssh = ssh;
         Session::open_profile(id, profile, cache_dir, None).await
     }
 

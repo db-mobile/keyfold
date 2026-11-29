@@ -85,6 +85,19 @@
   max-width: 280px;
 }
 
+/* A path field: the entry and, beside it, the button for the file dialog. */
+.path-field {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.path-field > .form-group {
+  flex: 1;
+  min-width: 0;
+}
+
 /* The fields of the SSH tunnel stay in place while it is switched off. */
 .switched-fields {
   min-width: 0;

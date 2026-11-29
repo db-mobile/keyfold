@@ -109,8 +109,10 @@ scripts/smoke.sh             # the built app against a real server, needs Docker
   tests what a model requests and holds, not what is painted.
 - Component tests (`Connections.test.tsx`, `Header.test.tsx`) find elements
   by role and label, as a user would, never by class or test id.
-- `scripts/smoke.sh [image]` starts a server in Docker, runs the built app
-  twice with `KEYFOLD_AUTOPROFILE` and `KEYFOLD_AUTOSWITCHDB` (see below)
+- `scripts/smoke.sh [image]` starts a server and an SSH bastion in Docker,
+  runs the built app four times with `KEYFOLD_AUTOPROFILE`,
+  `KEYFOLD_AUTOSWITCHDB`, `KEYFOLD_AUTOPROFILE_SSH` and
+  `KEYFOLD_AUTOCONNECT_SSH` (see below and "Questions at connect time")
   and checks the backend log. The app's data, cache and config go to a
   temporary directory. Without a display or in CI it runs under Xvfb.
 
@@ -435,6 +437,20 @@ connection's "Jump hosts" field in `ssh -J` syntax or from `ProxyJump`,
 log in the same way, each resolved through the file like a host of its
 own. An unknown host key stops the connect once per hop.
 
+Quick connect by URL takes a bastion too ("Through SSH", `ssh` on the
+`connect` command): its address or an alias, resolved through the file,
+logging in as `ssh` would. The index of such a connection is still named
+by the server's host, port and database alone.
+
+The app's own `known_hosts` is listed in the preferences ("Trusted SSH
+hosts", `ssh_known_hosts`), and a host can be forgotten there
+(`ssh_forget`), which is how a key that was replaced on purpose is let in
+again; the user's `~/.ssh/known_hosts` is neither listed nor written. The
+path fields of the editor (key, certificate, CA, client certificate and
+key) have a button for the desktop's file dialog. The dialog is opened by
+the backend (`choose_file`, `tauri-plugin-dialog`) and only the chosen
+path reaches the webview, so the webview needs no file permission.
+
 ### Questions at connect time
 
 A login can need something the profile does not hold: the passphrase of
@@ -456,8 +472,10 @@ answers on the terminal, without echo for a secret, and only when stdin
 is one. The host key question keeps its own path (fail, ask, retry),
 because it has to be answered before any login starts.
 
-`scripts/smoke.sh` has a run through a bastion with an encrypted key,
-where `KEYFOLD_AUTOANSWER` stands in for the user at the dialog.
+`scripts/smoke.sh` has two runs through a bastion, where
+`KEYFOLD_AUTOANSWER` stands in for the user at the dialog: a stored
+connection with an encrypted key, and a connect by URL with nothing but
+the bastion's address, which ends at the question for the password.
 
 ### Tree
 

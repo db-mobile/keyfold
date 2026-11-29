@@ -7,6 +7,7 @@ import { createConnectionsModel, createEditorModel, createQuickConnectModel, typ
 import Dialog from "./ui/Dialog";
 import Icon from "./ui/Icon";
 import Popover, { MenuItem } from "./ui/Popover";
+import PathField from "./ui/PathField";
 import Select from "./ui/Select";
 
 export default function Connections(props: ConnectionsProps) {
@@ -285,18 +286,9 @@ function Editor(props: EditorProps) {
         {/* always present, so switching TLS does not resize the dialog */}
         <fieldset class="form-stack switched-fields" disabled={m.tlsOff()}>
           <div class="form-row">
-            <label class="form-group grow">
-              <span class="form-label">CA file</span>
-              <input class="entry monospace" value={m.d().tlsFiles.ca ?? ""} onInput={(e) => m.setTlsCa(e.currentTarget.value)} placeholder="The system's trust store" spellcheck={false} />
-            </label>
-            <label class="form-group grow">
-              <span class="form-label">Client certificate</span>
-              <input class="entry monospace" value={m.d().tlsFiles.cert ?? ""} onInput={(e) => m.setTlsCert(e.currentTarget.value)} placeholder="None" spellcheck={false} />
-            </label>
-            <label class="form-group grow">
-              <span class="form-label">Client key</span>
-              <input class="entry monospace" value={m.d().tlsFiles.key ?? ""} onInput={(e) => m.setTlsKey(e.currentTarget.value)} placeholder="PEM, not encrypted" spellcheck={false} />
-            </label>
+            <PathField label="CA file" value={m.d().tlsFiles.ca ?? ""} placeholder="The system's" onInput={m.setTlsCa} onChoose={m.chooseTlsCa} />
+            <PathField label="Client certificate" value={m.d().tlsFiles.cert ?? ""} placeholder="None" onInput={m.setTlsCert} onChoose={m.chooseTlsCert} />
+            <PathField label="Client key" value={m.d().tlsFiles.key ?? ""} placeholder="Not encrypted" title="A PEM file; an encrypted key is not supported" onInput={m.setTlsKey} onChoose={m.chooseTlsKey} />
           </div>
         </fieldset>
         <div class="boxed-list">
@@ -336,10 +328,7 @@ function Editor(props: EditorProps) {
                 <option value="interactive">Questions from the server</option>
               </Select>
             </label>
-            <label class="form-group grow" classList={{ disabled: !m.sshUsesKey() }}>
-              <span class="form-label">Key file</span>
-              <input class="entry monospace" value={m.ssh().keyPath ?? ""} onInput={(e) => m.setSshKeyPath(e.currentTarget.value)} placeholder="~/.ssh/id_ed25519" disabled={!m.sshUsesKey()} spellcheck={false} />
-            </label>
+            <PathField label="Key file" value={m.ssh().keyPath ?? ""} placeholder="~/.ssh/id_ed25519" disabled={!m.sshUsesKey()} onInput={m.setSshKeyPath} onChoose={m.chooseSshKey} />
             <label class="form-group grow" classList={{ disabled: !m.sshNeedsSecret() }}>
               <span class="form-label">{m.sshSecretLabel()}</span>
               <input class="entry" type="password" value={m.sshSecret()} onInput={(e) => m.setSshSecret(e.currentTarget.value)} placeholder={m.sshSecretHint()} disabled={!m.sshNeedsSecret()} autocomplete="off" />
@@ -350,10 +339,15 @@ function Editor(props: EditorProps) {
               <span class="form-label">Jump hosts</span>
               <input class="entry monospace" value={m.ssh().jump ?? ""} onInput={(e) => m.setSshJump(e.currentTarget.value)} placeholder={m.sshJumpHint()} spellcheck={false} />
             </label>
-            <label class="form-group grow" classList={{ disabled: !m.sshUsesKey() }} title="Presented with the key. A file named like the key with -cert.pub is found without being named here">
-              <span class="form-label">Certificate</span>
-              <input class="entry monospace" value={m.ssh().certPath ?? ""} onInput={(e) => m.setSshCertPath(e.currentTarget.value)} placeholder="<key file>-cert.pub" disabled={!m.sshUsesKey()} spellcheck={false} />
-            </label>
+            <PathField
+              label="Certificate"
+              value={m.ssh().certPath ?? ""}
+              placeholder="<key file>-cert.pub"
+              disabled={!m.sshUsesKey()}
+              title="Presented with the key. A file named like the key with -cert.pub is found without being named here"
+              onInput={m.setSshCertPath}
+              onChoose={m.chooseSshCert}
+            />
           </div>
           <label class="check-row" title="The SSH host may then be an alias. A field filled in here wins over the file">
             <input type="checkbox" class="check" checked={m.ssh().useConfig} onChange={(e) => m.setSshUseConfig(e.currentTarget.checked)} /> Read ~/.ssh/config for host names, users, ports, keys and jump hosts
@@ -432,6 +426,13 @@ function QuickConnect(props: QuickConnectProps) {
             <span class="title">Server URL</span>
           </div>
           <input class="entry monospace url" type="text" value={m.url()} onInput={(e) => m.setUrl(e.currentTarget.value)} spellcheck={false} />
+        </label>
+        <label class="row">
+          <div class="row-content">
+            <span class="title">Through SSH</span>
+            <span class="subtitle">user@host:port or an ~/.ssh/config alias</span>
+          </div>
+          <input class="entry monospace url" type="text" value={m.ssh()} onInput={(e) => m.setSsh(e.currentTarget.value)} placeholder="Directly" spellcheck={false} />
         </label>
         <div class="row">
           <div class="row-content">

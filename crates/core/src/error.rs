@@ -137,7 +137,8 @@ fn denied_text(command: &str, detail: &str) -> String {
 fn host_key_text(k: &crate::tunnel::HostKey) -> String {
     if k.changed {
         format!(
-            "the SSH host key of {}:{} has changed (now {}); this can mean someone is in between, so the connection was refused",
+            "the SSH host key of {}:{} has changed (now {}); this can mean someone is in between, so the connection was refused. \
+             If the key was replaced on purpose, remove the old one first: among the trusted SSH hosts of this tool, or with ssh-keygen -R when it is in ~/.ssh/known_hosts",
             k.host, k.port, k.fingerprint
         )
     } else {

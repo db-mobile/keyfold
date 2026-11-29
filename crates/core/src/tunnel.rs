@@ -189,6 +189,74 @@ pub fn trust_host_key(file: &Path, key: &HostKey) -> Result<()> {
         .map_err(|e| Error::Tunnel(format!("could not write {}: {e}", file.display())))
 }
 
+/// A host whose key the user accepted, as the app's known-hosts file
+/// records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedHost {
+    pub host: String,
+    pub port: u16,
+    /// `SHA256:...`, or empty when the line holds no readable key.
+    pub fingerprint: String,
+}
+
+/// `host` or `[host]:port` at the start of a known-hosts line.
+fn known_host_of(line: &str) -> Option<(String, u16, &str)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let (name, key) = line.split_once(char::is_whitespace)?;
+    let (host, port) = match name.strip_prefix('[').and_then(|n| n.split_once("]:")) {
+        Some((host, port)) => (host, port.parse().ok()?),
+        None => (name, 22),
+    };
+    Some((host.to_string(), port, key.trim()))
+}
+
+/// The hosts in the app's known-hosts file. A missing file is no hosts.
+pub fn trusted_hosts(file: &Path) -> Result<Vec<TrustedHost>> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(Error::Io(e)),
+    };
+    Ok(text
+        .lines()
+        .filter_map(known_host_of)
+        .map(|(host, port, key)| TrustedHost {
+            host,
+            port,
+            fingerprint: keys::PublicKey::from_openssh(key)
+                .map(|k| k.fingerprint(HashAlg::Sha256).to_string())
+                .unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// Take a host out of the app's known-hosts file, so that its next key is
+/// a first contact again. `false`: it was not in the file.
+pub fn forget_host_key(file: &Path, host: &str, port: u16) -> Result<bool> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(Error::Io(e)),
+    };
+    let keep: Vec<&str> = text
+        .lines()
+        .filter(|line| known_host_of(line).is_none_or(|(h, p, _)| h != host || p != port))
+        .collect();
+    if keep.len() == text.lines().count() {
+        return Ok(false);
+    }
+    let mut out = keep.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    // written in place: the file keeps the permissions it was created with
+    std::fs::write(file, out).map_err(Error::Io)?;
+    Ok(true)
+}
+
 /// What the SSH client is told about the server it reached.
 struct Verifier {
     host: String,
@@ -729,6 +797,27 @@ mod tests {
         trust_host_key(&file, &key).unwrap();
         let public = keys::PublicKey::from_openssh(&key.openssh).unwrap();
         assert!(keys::check_known_hosts_path("bastion", 22, &public, &file).unwrap());
+
+        // the file is listed and a host can be taken out again
+        let other = HostKey {
+            host: "gate.example".into(),
+            port: 2222,
+            ..key.clone()
+        };
+        trust_host_key(&file, &other).unwrap();
+        let listed = trusted_hosts(&file).unwrap();
+        assert_eq!(
+            listed.iter().map(|t| (t.host.as_str(), t.port)).collect::<Vec<_>>(),
+            [("bastion", 22), ("gate.example", 2222)]
+        );
+        assert!(listed[0].fingerprint.starts_with("SHA256:"), "{listed:?}");
+        assert!(!forget_host_key(&file, "gate.example", 22).unwrap(), "another port is another host");
+        assert!(forget_host_key(&file, "gate.example", 2222).unwrap());
+        assert_eq!(trusted_hosts(&file).unwrap().len(), 1);
+        assert!(!keys::check_known_hosts_path("gate.example", 2222, &public, &file).unwrap());
+        assert!(keys::check_known_hosts_path("bastion", 22, &public, &file).unwrap());
+        assert!(!forget_host_key(&dir.path().join("no-such-file"), "bastion", 22).unwrap());
+        assert!(trusted_hosts(&dir.path().join("no-such-file")).unwrap().is_empty());
         assert!(!keys::check_known_hosts_path("other", 22, &public, &file).unwrap());
         assert!(
             trust_host_key(

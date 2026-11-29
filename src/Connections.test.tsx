@@ -263,6 +263,28 @@ describe("the editor", () => {
     expect(field(again, "Primary name")).toHaveValue("orders");
   });
 
+  it("fills a path from the file dialog and leaves it alone when the dialog is closed", async () => {
+    const { api, user } = manager();
+    api.chooseFile.mockResolvedValueOnce("/etc/ssl/private-ca.pem").mockResolvedValueOnce(null).mockResolvedValueOnce("/home/me/.ssh/id_work");
+    await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
+    const dialog = await editor();
+    expect(within(dialog).getByRole("button", { name: "Choose the ca file" })).toBeDisabled();
+    await user.click(within(dialog).getByRole("switch", { name: "TLS" }));
+    await user.click(within(dialog).getByRole("button", { name: "Choose the ca file" }));
+    await waitFor(() => expect(field(dialog, "CA file")).toHaveValue("/etc/ssl/private-ca.pem"));
+    expect(api.chooseFile).toHaveBeenLastCalledWith("CA file");
+    // closed without a choice
+    await user.click(within(dialog).getByRole("button", { name: "Choose the ca file" }));
+    await waitFor(() => expect(api.chooseFile).toHaveBeenCalledTimes(2));
+    expect(field(dialog, "CA file")).toHaveValue("/etc/ssl/private-ca.pem");
+
+    await user.click(within(dialog).getByRole("switch", { name: /^SSH tunnel/ }));
+    expect(within(dialog).getByRole("button", { name: "Choose the key file" })).toBeDisabled();
+    await user.selectOptions(field(dialog, "Log in with"), "key");
+    await user.click(within(dialog).getByRole("button", { name: "Choose the key file" }));
+    await waitFor(() => expect(field(dialog, "Key file")).toHaveValue("/home/me/.ssh/id_work"));
+  });
+
   it("takes the certificate files only with TLS", async () => {
     const { api, user } = manager();
     await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
@@ -439,16 +461,17 @@ describe("connect by URL", () => {
     await user.selectOptions(screen.getByRole("combobox", { name: "Index" }), "onDemand");
     await user.selectOptions(screen.getByRole("combobox", { name: "Scan speed" }), "polite");
     await user.selectOptions(screen.getByRole("combobox", { name: "Scan from" }), "primary");
+    await user.type(screen.getByLabelText(/^Through SSH/), " ops@bastion ");
     await user.click(screen.getByRole("button", { name: "Connect" }));
 
-    expect(onConnect).toHaveBeenCalledWith("valkey://10.0.0.5:7000/3", "prod", "polite", "primary", "onDemand");
+    expect(onConnect).toHaveBeenCalledWith("valkey://10.0.0.5:7000/3", "prod", "polite", "primary", "onDemand", "ops@bastion");
     expect(api.profileSave).not.toHaveBeenCalled();
   });
 
   it("leaves the options to the environment and the size by default", async () => {
     const { user, onConnect } = manager();
     await user.click(await screen.findByRole("button", { name: "Connect" }));
-    expect(onConnect).toHaveBeenCalledWith("redis://127.0.0.1:6379/0", "dev", null, "auto", null);
+    expect(onConnect).toHaveBeenCalledWith("redis://127.0.0.1:6379/0", "dev", null, "auto", null, null);
   });
 
   it("shows that a connect runs and cannot be started twice", async () => {

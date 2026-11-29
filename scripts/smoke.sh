@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Smoke test of the built desktop app against a real server: start the app,
 # let its `KEYFOLD_AUTO*` hooks drive it, and check the backend log for
-# what should have happened. Three runs:
+# what should have happened. Four runs:
 #
 #   profile  store a connection, connect, scan, disconnect, list, delete
 #   switch   connect by URL, scan, switch to another database, scan
 #   tunnel   the stored connection again, through an SSH bastion with a key
 #            that needs its passphrase: the host key is accepted and the
 #            passphrase is asked for at the window and answered there
+#   viassh   connect by URL through the bastion with nothing but its
+#            address: no key gets in, so the password is asked for
 #
 # The bastion is the test image of scripts/sshd. When it does not build,
 # the tunnel run is skipped with a warning (and fails with
@@ -206,12 +208,25 @@ if start_bastion; then
   run tunnel "autoprofile deleted, 0 left" KEYFOLD_AUTOPROFILE="$URL" \
     KEYFOLD_AUTOPROFILE_SSH="tunnel@127.0.0.1:${SSH_PORT},$WORK/id_ed25519_pass" KEYFOLD_AUTOANSWER=keyfold-pass
   isolated tunnel
-  expect tunnel "autoprofile trusts the SSH host key of 127.0.0.1:${SSH_PORT}"
+  expect tunnel "the smoke run trusts the SSH host key of 127.0.0.1:${SSH_PORT}"
   expect tunnel "autoanswer Passphrase for $WORK/id_ed25519_pass"
   expect tunnel "ssh login"
   expect tunnel "autoprofile connected smoke test db 0 $KEYS_DB0 keys"
   expect tunnel "autoprofile deleted, 0 left"
   clean tunnel
+
+  # a home without keys or an SSH configuration, and no agent: what is
+  # left of ssh's ways to log in is the question for the password
+  RUNS="$RUNS viassh"
+  mkdir -p "$WORK/home"
+  run viassh "autoconnect layout" HOME="$WORK/home" SSH_AUTH_SOCK= KEYFOLD_AUTOCONNECT="$URL" \
+    KEYFOLD_AUTOCONNECT_SSH="tunnel@127.0.0.1:${SSH_PORT}" KEYFOLD_AUTOANSWER=keyfold-test
+  isolated viassh
+  expect viassh "the smoke run trusts the SSH host key of 127.0.0.1:${SSH_PORT}"
+  expect viassh "autoanswer Password for tunnel@127.0.0.1:${SSH_PORT}"
+  expect viassh "ssh login"
+  expect viassh "autoconnect layout"
+  clean viassh
 elif [ "${KEYFOLD_EXPECT_REACH:-}" = 1 ]; then
   echo "smoke: the bastion did not start, and KEYFOLD_EXPECT_REACH=1 forbids skipping"
   STATUS=1

@@ -157,10 +157,13 @@ that left it open and what it would take.
   nodes need different certificates.
 - SSH tunnels exist since 2026-11-22 for stored connections; certificates,
   keyboard-interactive logins and questions at connect time since
-  2026-11-29, `~/.ssh/config` and jump hosts on the same day. Still open:
-  the SSH agent on Windows; a tunnel for quick connect by URL; a file
-  chooser for the key file; removing a trusted host key from the app's
-  file; a certificate held by the SSH agent. Of `~/.ssh/config`: `Match`
+  2026-11-29, `~/.ssh/config` and jump hosts, a tunnel for quick connect,
+  file choosers and the list of trusted hosts on the same day. Still open:
+  the SSH agent on Windows; a certificate held by the SSH agent; the
+  index of a quick connect through a bastion is named by the server's
+  address alone, so two networks with the same private address share one;
+  the file chooser has no test (it opens the desktop's dialog) and was not
+  clicked by hand. Of `~/.ssh/config`: `Match`
   blocks other than `Match all`, `ProxyCommand`, `IdentitiesOnly`,
   `UserKnownHostsFile` and `HostKeyAlias` are not honoured, and tokens
   other than `%h`, `%d` and `~` are not expanded. A jump host has no login
