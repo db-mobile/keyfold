@@ -52,6 +52,12 @@ struct Target {
     /// the end of the URL
     #[arg(long)]
     tls_insecure: bool,
+    /// Ask this sentinel (host:port, repeatable, asked in order) where the
+    /// primary is. The host of the URL is then the name the sentinels
+    /// watch it under, e.g. redis://orders/0. Their password is read from
+    /// KEYFOLD_SENTINEL_PASSWORD
+    #[arg(long, value_name = "HOST:PORT")]
+    sentinel: Vec<String>,
 }
 
 impl Target {
@@ -67,6 +73,7 @@ impl Target {
             tls_cert: None,
             tls_key: None,
             tls_insecure: false,
+            sentinel: Vec::new(),
         }
     }
 
@@ -82,6 +89,28 @@ impl Target {
             bail!("the --tls options need a rediss:// or valkeys:// URL");
         }
         p.tls_insecure |= self.tls_insecure;
+        if !self.sentinel.is_empty() {
+            let nodes = self
+                .sentinel
+                .iter()
+                .map(|n| {
+                    let (host, port) = n.rsplit_once(':').with_context(|| format!("not host:port: {n:?}"))?;
+                    Ok(keyfold_core::NodeAddr {
+                        host: host.to_string(),
+                        port: port.parse().with_context(|| format!("not a port: {port:?}"))?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if p.socket.is_some() {
+                bail!("--sentinel needs a redis:// or valkey:// URL whose host is the primary's name");
+            }
+            p.sentinel = Some(keyfold_core::SentinelConfig {
+                master: p.host.clone(),
+                nodes,
+                username: None,
+                password: std::env::var("KEYFOLD_SENTINEL_PASSWORD").ok().filter(|s| !s.is_empty()),
+            });
+        }
         if let Some(bastion) = &self.ssh {
             use keyfold_core::tunnel::{SshAuth, SshConfig, Tunnel, trust_host_key};
             let secret = std::env::var("KEYFOLD_SSH_PASSWORD").ok().filter(|s| !s.is_empty());

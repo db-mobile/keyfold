@@ -78,6 +78,7 @@ Most key browsers load pages of `SCAN` results into the window and stop being us
 - **Logical databases** are switched from the header, each with its own index.
 
 - **Index modes** per connection: everything, on demand (a sample first, then each subtree as you open it) for databases too large to scan in full, or none (plain `SCAN` pages).
+- **Sentinel.** Name the sentinels and the primary; Keyfold asks them where it is and follows a failover.
 - **Unix sockets** for a server on the same machine (`unix:///run/valkey/valkey.sock`).
 - **TLS** with the system's trust store or your own CA file, and a client certificate for servers that ask for one.
 - **SSH tunnels.** A stored connection can go through a bastion host, with the SSH agent, a key file or a password. Cluster nodes and replicas are reached through the same tunnel, and the bastion's host key is shown before it is trusted.
@@ -195,7 +196,7 @@ Keyfold detects capabilities by probing the server rather than by version number
 - [ ] Folded search results (`user:*:cart` as one row with a count)
 - [ ] `MONITOR`, pub/sub and transactions in the console
 - [ ] SSH tunnels through `ProxyJump` chains and `~/.ssh/config`
-- [ ] Sentinel discovery
+- [x] Sentinel discovery
 
 ## Contributing
 

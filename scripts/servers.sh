@@ -17,6 +17,10 @@
 #
 # The primary also listens on a Unix socket in target/test-sock.
 #
+# For the sentinel tests one container holds a primary, a replica and three
+# sentinels that watch them under the name `keyfold` and want a password.
+# The pair is its own, so a failover in a test disturbs nothing else.
+#
 # Usage: scripts/servers.sh start <image>   prints the env the tests read
 #        scripts/servers.sh stop
 #        scripts/servers.sh env              prints the env again
@@ -31,6 +35,9 @@ SSH_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/test-ssh"
 SOCK_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/test-sock"
 TLS_PORT=$((PORT + 2))
 MTLS_PORT=$((PORT + 3))
+SENTINEL_PRIMARY=$((PORT + 4))
+SENTINEL_REPLICA=$((PORT + 5))
+SENTINEL_BASE=$((PORT + 6))
 TLS_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/test-tls"
 
 env_lines() {
@@ -38,6 +45,10 @@ env_lines() {
   echo "KEYFOLD_TEST_REPLICA=1"
   echo "KEYFOLD_TEST_CLUSTER_URL=redis://127.0.0.1:${CLUSTER_BASE}/0"
   echo "KEYFOLD_TEST_UNIX_URL=unix://${SOCK_DIR}/primary.sock?db=15"
+  # the first address has no listener: a dead sentinel must be skipped
+  echo "KEYFOLD_TEST_SENTINELS=127.0.0.1:1,127.0.0.1:${SENTINEL_BASE},127.0.0.1:$((SENTINEL_BASE + 1)),127.0.0.1:$((SENTINEL_BASE + 2))"
+  echo "KEYFOLD_TEST_SENTINEL_MASTER=keyfold"
+  echo "KEYFOLD_TEST_SENTINEL_PASSWORD=keyfold-sentinel"
   echo "KEYFOLD_TEST_TLS_URL=rediss://127.0.0.1:${TLS_PORT}/15"
   echo "KEYFOLD_TEST_MTLS_URL=rediss://127.0.0.1:${MTLS_PORT}/15"
   echo "KEYFOLD_TEST_TLS_DIR=${TLS_DIR}"
@@ -51,7 +62,7 @@ env_lines() {
 
 stop() {
   rm -rf "$SSH_DIR" "$TLS_DIR" "$SOCK_DIR"
-  for n in keyfold-srv-tls keyfold-srv-primary keyfold-srv-replica keyfold-srv-cluster keyfold-srv-inner keyfold-srv-ssh; do
+  for n in keyfold-srv-sentinel keyfold-srv-tls keyfold-srv-primary keyfold-srv-replica keyfold-srv-cluster keyfold-srv-inner keyfold-srv-ssh; do
     docker rm -f "$n" >/dev/null 2>&1 || true
   done
 }
@@ -125,6 +136,40 @@ start_tls() {
     eval exec $srv $common --tls-port '"$MTLS_PORT"' --tls-auth-clients yes' >/dev/null
 }
 
+start_sentinel() {
+  local image=$1
+  docker run -d --rm --name keyfold-srv-sentinel --network host "$image" sh -c '
+    srv=$(command -v valkey-server || command -v redis-server)
+    common="--bind 127.0.0.1 --save \"\" --appendonly no --daemonize yes"
+    eval $srv --port '"$SENTINEL_PRIMARY"' $common --logfile /tmp/primary.log
+    eval $srv --port '"$SENTINEL_REPLICA"' $common --logfile /tmp/replica.log --replicaof 127.0.0.1 '"$SENTINEL_PRIMARY"'
+    for i in 0 1 2; do
+      p=$(('"$SENTINEL_BASE"' + i))
+      printf "port %s\nbind 127.0.0.1\nrequirepass keyfold-sentinel\nsentinel sentinel-pass keyfold-sentinel\nsentinel monitor keyfold 127.0.0.1 %s 2\nsentinel down-after-milliseconds keyfold 2000\nsentinel failover-timeout keyfold 6000\n" \
+        "$p" '"$SENTINEL_PRIMARY"' > /tmp/sentinel-$p.conf
+      $srv /tmp/sentinel-$p.conf --sentinel --daemonize yes --logfile /tmp/sentinel-$p.log
+    done
+    sleep infinity' >/dev/null
+}
+
+# every sentinel must know the replica and its two peers before a failover can be agreed on
+wait_sentinel() {
+  local i p
+  for i in 0 1 2; do
+    p=$((SENTINEL_BASE + i))
+    for _ in $(seq 1 150); do
+      if docker exec keyfold-srv-sentinel sh -c "\$(command -v valkey-cli || command -v redis-cli) -p $p -a keyfold-sentinel --no-auth-warning info sentinel" 2>/dev/null \
+        | grep -Eq 'status=ok.*(slaves|replicas)=1,sentinels=3'; then
+        continue 2
+      fi
+      sleep 0.2
+    done
+    echo "the sentinel on $p did not settle" >&2
+    docker exec keyfold-srv-sentinel sh -c "cat /tmp/sentinel-$p.log" >&2 || true
+    return 1
+  done
+}
+
 wait_tls() {
   local port
   for port in "$TLS_PORT" "$MTLS_PORT"; do
@@ -144,6 +189,7 @@ start() {
   local image=$1
   stop
   start_tls "$image"
+  start_sentinel "$image"
   # the primary also listens on a socket in a directory of this checkout
   mkdir -p "$SOCK_DIR"
   docker run -d --rm --name keyfold-srv-primary --network host -v "$SOCK_DIR:/sock" "$image" \
@@ -171,6 +217,7 @@ start() {
   wait_pong keyfold-srv-replica "$REPLICA_PORT"
   wait_pong keyfold-srv-cluster "$CLUSTER_BASE"
   wait_tls
+  wait_sentinel
   # the replica must have synced, and the cluster must have converged
   for _ in $(seq 1 100); do
     if docker exec keyfold-srv-primary sh -c "command -v valkey-cli >/dev/null && valkey-cli -p $PORT info replication || redis-cli -p $PORT info replication" 2>/dev/null | grep -q "state=online"; then

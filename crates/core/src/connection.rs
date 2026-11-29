@@ -129,6 +129,9 @@ pub struct Profile {
     /// holds the path as text and `port` is 0, so the node has an address
     /// like any other; nodes the server announces stay TCP.
     pub socket: Option<PathBuf>,
+    /// Ask these sentinels where the primary is instead of connecting to
+    /// `host` and `port` (see [`crate::sentinel`]).
+    pub sentinel: Option<SentinelConfig>,
     pub tag: Tag,
     /// `None` means "follow the tag": on for prod, off otherwise.
     pub ephemeral_index: Option<bool>,
@@ -144,6 +147,25 @@ pub struct Profile {
     pub index_mode: Option<IndexMode>,
     /// Reach the server through this SSH bastion (CONCEPT 8).
     pub ssh: Option<crate::tunnel::SshConfig>,
+}
+
+/// The sentinels that watch a primary, and the name they know it by. They
+/// have credentials of their own; TLS and the SSH tunnel are the profile's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentinelConfig {
+    /// The name in `sentinel monitor <name> ...`.
+    pub master: String,
+    /// Asked in this order; the first whose answer holds up is believed.
+    pub nodes: Vec<NodeAddr>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+}
+
+/// Whom a connection is opened to: its credentials and database differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Peer {
+    Server,
+    Sentinel,
 }
 
 /// PEM files for a TLS connection, read each time a connection is opened.
@@ -236,6 +258,7 @@ impl Profile {
             tls_insecure,
             tls_files: TlsFiles::default(),
             socket,
+            sentinel: None,
             tag: Tag::Dev,
             ephemeral_index: None,
             substring_index: false,
@@ -283,8 +306,8 @@ impl Profile {
         self.ephemeral_index.unwrap_or(self.tag == Tag::Prod)
     }
 
-    fn connection_info(&self, protocol: ProtocolVersion, node: &NodeAddr, db: i64) -> ConnectionInfo {
-        let addr = if let Some(socket) = self.socket.as_ref().filter(|_| *node == self.addr()) {
+    fn connection_info(&self, protocol: ProtocolVersion, node: &NodeAddr, peer: Peer) -> ConnectionInfo {
+        let addr = if let Some(socket) = self.socket.as_ref().filter(|_| peer == Peer::Server && *node == self.addr()) {
             ConnectionAddr::Unix(socket.clone())
         } else if self.tls {
             ConnectionAddr::TcpTls {
@@ -296,14 +319,20 @@ impl Profile {
         } else {
             ConnectionAddr::Tcp(node.host.clone(), node.port)
         };
+        // a sentinel has no databases and its own users
+        let sentinel = self.sentinel.as_ref().filter(|_| peer == Peer::Sentinel);
+        let (db, username, password) = match sentinel {
+            Some(s) => (0, &s.username, &s.password),
+            None => (self.db, &self.username, &self.password),
+        };
         let mut redis = RedisConnectionInfo::default()
             .set_db(db)
             .set_protocol(protocol)
             .set_lib_name(LIB_NAME, LIB_VERSION);
-        if let Some(u) = &self.username {
+        if let Some(u) = username {
             redis = redis.set_username(u);
         }
-        if let Some(p) = &self.password {
+        if let Some(p) = password {
             redis = redis.set_password(p);
         }
         redis::IntoConnectionInfo::into_connection_info(addr)
@@ -326,6 +355,8 @@ pub struct ConnectionManager {
     tunnel: Option<std::sync::Arc<crate::tunnel::Tunnel>>,
     /// Shared by every connection this manager (or a clone of it) opens.
     denials: crate::capability::Denials,
+    /// Where the sentinels last said the primary is; shared by the clones.
+    primary: std::sync::Arc<std::sync::Mutex<Option<NodeAddr>>>,
 }
 
 impl ConnectionManager {
@@ -337,6 +368,7 @@ impl ConnectionManager {
             response_timeout: Duration::from_secs(30),
             tunnel,
             denials: Default::default(),
+            primary: Default::default(),
         }
     }
 
@@ -369,7 +401,14 @@ impl ConnectionManager {
 
     /// Open a new connection to the profile's address. RESP3 is attempted
     /// first; a server that does not understand `HELLO` gets RESP2.
+    ///
+    /// A profile with sentinels has no address of its own: they are asked
+    /// where the primary is, every time, so a connect after a failover
+    /// lands on the new one.
     pub async fn connect(&self) -> Result<Conn> {
+        if let Some(sentinel) = &self.profile.sentinel {
+            return crate::sentinel::connect_primary(self, sentinel).await;
+        }
         self.connect_to(&self.profile.addr()).await
     }
 
@@ -387,7 +426,7 @@ impl ConnectionManager {
     }
 
     async fn connect_with(&self, protocol: ProtocolVersion, node: &NodeAddr) -> Result<Conn> {
-        self.connect_inner(protocol, node, None).await
+        self.connect_inner(protocol, node, Peer::Server, None).await
     }
 
     /// Subscribe to a channel pattern on `node` over a RESP3 connection
@@ -401,7 +440,7 @@ impl ConnectionManager {
         pattern: &str,
     ) -> Result<(Conn, tokio::sync::mpsc::UnboundedReceiver<redis::PushInfo>)> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut conn = self.connect_inner(ProtocolVersion::RESP3, node, Some(tx)).await?;
+        let mut conn = self.connect_inner(ProtocolVersion::RESP3, node, Peer::Server, Some(tx)).await?;
         conn.inner.psubscribe(pattern).await?;
         Ok((conn, rx))
     }
@@ -410,9 +449,10 @@ impl ConnectionManager {
         &self,
         protocol: ProtocolVersion,
         node: &NodeAddr,
+        peer: Peer,
         push: Option<tokio::sync::mpsc::UnboundedSender<redis::PushInfo>>,
     ) -> Result<Conn> {
-        let client = self.client(protocol, node)?;
+        let client = self.client(protocol, node, peer)?;
         let mut config = AsyncConnectionConfig::new()
             .set_connection_timeout(Some(self.connect_timeout))
             .set_response_timeout(Some(self.response_timeout));
@@ -442,12 +482,28 @@ impl ConnectionManager {
     /// place a typed client API is used instead of a raw command; the
     /// commands it sends are listed in `docs/commands.md`.
     pub fn pubsub_client(&self, node: &NodeAddr) -> Result<redis::Client> {
-        self.client(ProtocolVersion::RESP2, node)
+        self.client(ProtocolVersion::RESP2, node, Peer::Server)
+    }
+
+    /// A connection to one of the profile's sentinels, with the sentinels'
+    /// credentials. RESP2: a sentinel's replies need nothing newer, and
+    /// not every one answers `HELLO 3`.
+    pub async fn connect_sentinel(&self, node: &NodeAddr) -> Result<Conn> {
+        self.connect_inner(ProtocolVersion::RESP2, node, Peer::Sentinel, None).await
+    }
+
+    /// Where the sentinels last said the primary is.
+    pub fn primary(&self) -> Option<NodeAddr> {
+        self.primary.lock().expect("no panic while held").clone()
+    }
+
+    pub(crate) fn set_primary(&self, addr: NodeAddr) {
+        *self.primary.lock().expect("no panic while held") = Some(addr);
     }
 
     /// The crate's client for `node`: the one place an address, the
     /// credentials and the TLS files of the profile come together.
-    fn client(&self, protocol: ProtocolVersion, node: &NodeAddr) -> Result<redis::Client> {
+    fn client(&self, protocol: ProtocolVersion, node: &NodeAddr, peer: Peer) -> Result<redis::Client> {
         if self.profile.socket.is_some() {
             if !cfg!(unix) {
                 return Err(Error::Config("Unix sockets need a Unix system".into()));
@@ -467,7 +523,7 @@ impl ConnectionManager {
             // is installed already.
             let _ = rustls::crypto::ring::default_provider().install_default();
         }
-        let info = self.profile.connection_info(protocol, node, self.profile.db);
+        let info = self.profile.connection_info(protocol, node, peer);
         match self.profile.tls_files.read()? {
             Some(_) if !self.profile.tls => Err(Error::Config("a CA file or client certificate needs TLS".into())),
             Some(certs) => Ok(redis::Client::build_with_tls(info, certs)?),
@@ -641,14 +697,14 @@ mod tests {
         assert!(Profile::from_url("redis+unix:///tmp/r.sock").unwrap().socket.is_some());
 
         // only the profile's own node is the socket; an announced node is TCP
-        let own = p.connection_info(ProtocolVersion::RESP3, &p.addr(), 2);
+        let own = p.connection_info(ProtocolVersion::RESP3, &p.addr(), Peer::Server);
         assert!(matches!(own.addr(), ConnectionAddr::Unix(_)));
         let replica = NodeAddr {
             host: "10.0.0.2".into(),
             port: 6379,
         };
         assert!(matches!(
-            p.connection_info(ProtocolVersion::RESP3, &replica, 2).addr(),
+            p.connection_info(ProtocolVersion::RESP3, &replica, Peer::Server).addr(),
             ConnectionAddr::Tcp(..)
         ));
     }

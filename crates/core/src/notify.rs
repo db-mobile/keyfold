@@ -286,6 +286,14 @@ impl NodeSub {
                 _ = self.stop.changed() => return,
             }
             backoff = (backoff * 2).min(self.config.reconnect_max);
+            // behind sentinels the node that was lost may have been replaced
+            if let Some(config) = &self.manager.profile().sentinel
+                && let Some(addr) = crate::sentinel::locate(&self.manager, config).await
+                && addr != self.addr
+            {
+                tracing::info!(old = %self.addr, new = %addr, "the keyspace subscription follows the new primary");
+                self.addr = addr;
+            }
         }
     }
 

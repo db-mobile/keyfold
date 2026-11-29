@@ -3,10 +3,10 @@
 // backend; the webview only ever sends one, it never reads one back.
 
 import { createSignal, onMount } from "solid-js";
-import { api, fmtBytes, type IndexMode, type OrphanIndex, type ProfileInput, type ScanProfile, type ScanTarget, type SshSettings, type StoredProfile } from "./api";
+import { api, fmtBytes, type IndexMode, type OrphanIndex, type ProfileInput, type ScanProfile, type ScanTarget, type SentinelSettings, type SshSettings, type StoredProfile } from "./api";
 import { ask } from "./dialogModel";
 
-export type Draft = ProfileInput & { passwordSaved: boolean; sshSecretSaved: boolean };
+export type Draft = ProfileInput & { passwordSaved: boolean; sshSecretSaved: boolean; sentinelSecretSaved: boolean };
 export type SavedProfile = Omit<StoredProfile, "indexBytes">;
 
 export interface ConnectionsProps {
@@ -32,6 +32,7 @@ const blank = (): Draft => ({
   host: "127.0.0.1",
   port: 6379,
   socket: null,
+  sentinel: null,
   db: 0,
   username: null,
   tls: false,
@@ -45,8 +46,10 @@ const blank = (): Draft => ({
   ssh: null,
   passwordSaved: false,
   sshSecretSaved: false,
+  sentinelSecretSaved: false,
 });
 
+const blankSentinel = (): SentinelSettings => ({ master: "", nodes: [], username: null });
 const blankSsh = (): SshSettings => ({ host: "", port: 22, user: "", auth: "agent", keyPath: null });
 
 export function createConnectionsModel(props: ConnectionsProps) {
@@ -144,7 +147,7 @@ export function createConnectionsModel(props: ConnectionsProps) {
       if (thenConnect) await connect(saved);
     },
     where: (p: StoredProfile) =>
-      `${p.username ? `${p.username}@` : ""}${p.socket ?? `${p.host}:${p.port}`}/${p.db}${p.tls ? ", TLS" : ""}${p.ssh ? `, via ${p.ssh.user}@${p.ssh.host}` : ""}`,
+      `${p.username ? `${p.username}@` : ""}${p.socket ?? (p.sentinel ? `${p.sentinel.master} (sentinel)` : `${p.host}:${p.port}`)}/${p.db}${p.tls ? ", TLS" : ""}${p.ssh ? `, via ${p.ssh.user}@${p.ssh.host}` : ""}`,
     indexLabel: (p: StoredProfile) => (p.indexBytes ? `Index ${fmtBytes(p.indexBytes)}` : "No index"),
   };
 }
@@ -161,6 +164,16 @@ export function createEditorModel(props: EditorProps) {
     sshDraft = { ...(d().ssh ?? sshDraft), ...patch };
     set({ ssh: sshDraft });
   };
+  const [sentinelSecret, setSentinelSecret] = createSignal("");
+  const [forgetSentinel, setForgetSentinel] = createSignal(false);
+  /// What the sentinel fields held before another way to connect was chosen.
+  let sentinelDraft: SentinelSettings = props.draft.sentinel ?? blankSentinel();
+  /// The list as typed; the draft holds it split.
+  const [sentinelNodes, setSentinelNodes] = createSignal(sentinelDraft.nodes.join(", "));
+  const setSentinel = (patch: Partial<SentinelSettings>) => {
+    sentinelDraft = { ...(d().sentinel ?? sentinelDraft), ...patch };
+    set({ sentinel: sentinelDraft });
+  };
   const [url, setUrl] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
@@ -170,8 +183,8 @@ export function createEditorModel(props: EditorProps) {
     setError(null);
     try {
       const u = await api.profileFromUrl(url());
-      if (u.socket !== null) set({ socket: u.socket, tls: false, tlsInsecure: false, ssh: null });
-      else set({ host: u.host, port: u.port, socket: null, tls: u.tls, tlsInsecure: u.tlsInsecure });
+      if (u.socket !== null) set({ socket: u.socket, sentinel: null, tls: false, tlsInsecure: false, ssh: null });
+      else set({ host: u.host, port: u.port, socket: null, sentinel: null, tls: u.tls, tlsInsecure: u.tlsInsecure });
       set({ db: u.db, username: u.username, name: d().name || u.name });
       if (u.password) {
         setPassword(u.password);
@@ -191,11 +204,12 @@ export function createEditorModel(props: EditorProps) {
     }
     setBusy(true);
     try {
-      const { passwordSaved: _saved, sshSecretSaved: _sshSaved, ...input } = d();
+      const { passwordSaved: _saved, sshSecretSaved: _sshSaved, sentinelSecretSaved: _sentinelSaved, ...input } = d();
       // null keeps what the keychain has, "" removes it
       const pw = password() !== "" ? password() : forget() ? "" : null;
       const ssh = sshSecret() !== "" ? sshSecret() : forgetSsh() ? "" : null;
-      const saved = await api.profileSave(input, pw, ssh);
+      const sentinel = sentinelSecret() !== "" ? sentinelSecret() : forgetSentinel() ? "" : null;
+      const saved = await api.profileSave(input, pw, ssh, sentinel);
       await props.onSaved(saved, thenConnect);
     } catch (e) {
       setError(String(e));
@@ -218,10 +232,31 @@ export function createEditorModel(props: EditorProps) {
     passwordHint: () => (d().passwordSaved ? "Unchanged, in the OS keychain" : "None"),
     tlsInsecure: () => d().tls && d().tlsInsecure,
     // a socket is a file on this machine: TLS and the tunnel are off and locked
-    over: () => (d().socket !== null ? "socket" : "tcp"),
+    over: () => (d().socket !== null ? "socket" : d().sentinel !== null ? "sentinel" : "tcp"),
     overSocket: () => d().socket !== null,
-    overTcp: () => d().socket === null,
-    setOver: (over: string) => set(over === "socket" ? { socket: "", tls: false, tlsInsecure: false, ssh: null } : { socket: null }),
+    overSentinel: () => d().socket === null && d().sentinel !== null,
+    overTcp: () => d().socket === null && d().sentinel === null,
+    setOver: (over: string) =>
+      set(
+        over === "socket"
+          ? { socket: "", sentinel: null, tls: false, tlsInsecure: false, ssh: null }
+          : { socket: null, sentinel: over === "sentinel" ? sentinelDraft : null },
+      ),
+    // sentinels: the server's host and port stay in the draft for a switch back
+    sentinel: () => d().sentinel ?? sentinelDraft,
+    sentinelNodes,
+    sentinelSecret,
+    forgetSentinel,
+    setSentinelNodes: (text: string) => {
+      setSentinelNodes(text);
+      setSentinel({ nodes: text.split(/[\s,]+/).filter((n) => n !== "") });
+    },
+    setSentinelMaster: (master: string) => setSentinel({ master }),
+    setSentinelUser: (username: string) => setSentinel({ username: username || null }),
+    setSentinelSecret,
+    setForgetSentinel,
+    sentinelSecretHint: () => (d().sentinelSecretSaved ? "Unchanged, in the OS keychain" : "None"),
+    canForgetSentinel: () => d().sentinelSecretSaved && sentinelSecret() === "" && d().socket === null && d().sentinel !== null,
     setSocket: (socket: string) => set({ socket }),
     ephemeral: () => (d().ephemeralIndex === null ? "" : d().ephemeralIndex ? "on" : "off"),
     scanProfile: () => d().scanProfile ?? "",

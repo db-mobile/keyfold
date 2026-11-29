@@ -17,6 +17,11 @@ pub fn ssh_account(profile_id: &str) -> String {
     format!("{profile_id}:ssh")
 }
 
+/// The keychain account of the password of a profile's sentinels.
+pub fn sentinel_account(profile_id: &str) -> String {
+    format!("{profile_id}:sentinel")
+}
+
 fn entry(profile_id: &str) -> Result<Entry, String> {
     Entry::new(SERVICE, profile_id).map_err(|e| unavailable(&e))
 }

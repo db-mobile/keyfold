@@ -49,6 +49,18 @@ is denied (`NOPERM`).
 | `INFO stats` | `instantaneous_ops_per_sec`, sampled every 2 s by the normal scan profile |
 | `SLOWLOG LEN` | the normal profile backs off when it grows |
 
+## Sentinel (connections that name sentinels)
+
+These go to the sentinels, not to the database server, with the sentinels'
+own user.
+
+| Command | Purpose |
+|---|---|
+| `SENTINEL GET-MASTER-ADDR-BY-NAME` | where the primary is, on every connect and after a failover |
+
+The node a sentinel names is then asked `INFO replication`, as on every
+connect, and refused when it calls itself a replica.
+
 ## Live index (CONCEPT 7, keyspace notifications, opt-in)
 
 | Command | Purpose |
@@ -113,6 +125,7 @@ Prod-tagged connections confirm every write in the UI.
 | `SELECT` | test suite |
 | `ACL SETUSER`, `ACL DELUSER` | a restricted user for the tests of denied commands |
 | `CLUSTER KEYSLOT` | checks the client-side slot computation against the server |
+| `SENTINEL FAILOVER` | promotes the replica, for the test that follows a failover |
 
 Example ACL for a browse-only user:
 
@@ -127,6 +140,13 @@ every database but 0) and `+config|get` for the number of databases.
 
 For live updates add `+config|get +psubscribe +punsubscribe &__keyevent@*__:*`
 (and `+config|set` only if the app may turn notifications on).
+
+A user on the sentinels needs one subcommand (plus `+auth`, `+hello`,
+`+client|setinfo` for the handshake):
+
+```
+ACL SETUSER browser on >secret +sentinel|get-master-addr-by-name +auth +hello +client|setinfo
+```
 
 The same user with every write the browser can perform:
 

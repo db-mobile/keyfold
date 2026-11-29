@@ -119,6 +119,16 @@ export interface TlsFiles {
   key: string | null;
 }
 
+/// The sentinels that know where the primary is. Their password is in the
+/// keychain, like the server's.
+export interface SentinelSettings {
+  /// The name the sentinels watch the primary under.
+  master: string;
+  /// `host:port` each, asked in this order.
+  nodes: string[];
+  username: string | null;
+}
+
 /// What the connection editor sends; `id: null` creates a profile.
 export interface ProfileInput {
   id: string | null;
@@ -127,6 +137,8 @@ export interface ProfileInput {
   port: number;
   /// The path of a Unix socket to connect to instead of host and port.
   socket: string | null;
+  /// Sentinels to ask for the primary instead of host and port.
+  sentinel: SentinelSettings | null;
   /// The database a connect opens.
   db: number;
   username: string | null;
@@ -152,6 +164,8 @@ export interface StoredProfile extends ProfileInput {
   passwordSaved: boolean;
   /// The bastion's password or key passphrase is in the OS keychain.
   sshSecretSaved: boolean;
+  /// The sentinels' password is in the OS keychain.
+  sentinelSecretSaved: boolean;
   /// Size of its index folder on disk.
   indexBytes: number;
 }
@@ -583,8 +597,8 @@ export const api = {
   indexOrphanClear: (name: string) => invoke<void>("index_orphan_clear", { name }),
   /// `password`: null keeps the stored one, "" removes it.
   /// `sshSecret` follows the same three answers as `password`.
-  profileSave: (profile: ProfileInput, password: string | null, sshSecret: string | null = null) =>
-    invoke<Omit<StoredProfile, "indexBytes">>("profile_save", { profile, password, sshSecret }),
+  profileSave: (profile: ProfileInput, password: string | null, sshSecret: string | null = null, sentinelSecret: string | null = null) =>
+    invoke<Omit<StoredProfile, "indexBytes">>("profile_save", { profile, password, sshSecret, sentinelSecret }),
   /// Record an SSH host key the user read and accepted.
   sshTrust: (key: HostKey) => invoke<void>("ssh_trust", { key }),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),

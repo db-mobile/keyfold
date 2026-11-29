@@ -91,6 +91,7 @@ export const storedProfile = (over: Partial<StoredProfile> = {}): StoredProfile 
   host: "cache.internal",
   port: 6379,
   socket: null,
+  sentinel: null,
   db: 0,
   username: null,
   tls: false,
@@ -104,6 +105,7 @@ export const storedProfile = (over: Partial<StoredProfile> = {}): StoredProfile 
   ssh: null,
   passwordSaved: false,
   sshSecretSaved: false,
+  sentinelSecretSaved: false,
   indexBytes: 0,
   ...over,
 });

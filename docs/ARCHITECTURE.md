@@ -70,7 +70,8 @@ polite profile and an in-memory index.
 
 Live-server tests need `KEYFOLD_TEST_URL` (the database is flushed);
 the replica and cluster tests also need `KEYFOLD_TEST_REPLICA=1` and
-`KEYFOLD_TEST_CLUSTER_URL`, the socket test `KEYFOLD_TEST_UNIX_URL`, and the TLS tests `KEYFOLD_TEST_TLS_URL`,
+`KEYFOLD_TEST_CLUSTER_URL`, the socket test `KEYFOLD_TEST_UNIX_URL`, the sentinel tests
+`KEYFOLD_TEST_SENTINELS` with `_SENTINEL_MASTER` and `_SENTINEL_PASSWORD`, and the TLS tests `KEYFOLD_TEST_TLS_URL`,
 `KEYFOLD_TEST_MTLS_URL` and `KEYFOLD_TEST_TLS_DIR`, all of which
 `scripts/servers.sh` prints. A test whose server is not named skips
 itself; with `KEYFOLD_EXPECT_REACH=1`, which `scripts/matrix.sh` and CI
@@ -331,6 +332,37 @@ profile's own node is the socket: a replica or a cluster node the server
 announces is a TCP address and is reached as one. TLS and an SSH tunnel
 are refused together with a socket, in the editor, on save and at connect.
 A URL profile's index folder is the path with its separators replaced.
+
+### Sentinel
+
+A profile with a `SentinelConfig` (the sentinels, the name they watch the
+primary under, their own user and password) has no address of its own.
+`ConnectionManager::connect` asks the sentinels in order with
+`SENTINEL GET-MASTER-ADDR-BY-NAME` (`crates/core/src/sentinel.rs`, 2 s per
+sentinel) and believes the first answer that holds up: the named node
+must accept the connection and must not call itself a replica in
+`INFO replication`. Sentinel connections go through the same
+`connect_inner` as all others, so the profile's TLS settings and SSH
+tunnel apply to them; only the credentials and the database differ
+(`Peer::Sentinel`). The crate's `sentinel` feature is not used. Replicas
+are not asked from the sentinels: the capability probe reads them from the
+primary, as on any standalone server.
+
+Every `connect()` resolves again, so the console, a pattern delete or a
+new scan started after a failover reach the new primary. A router that
+still holds the old one follows in `Router::follow`: on a transport error
+or a `READONLY` reply it asks again, re-seats its seed and retries once.
+A live subscription asks again before each reconnect. Not followed: a
+scan that is running (it fails and is started again) and the session's
+capability snapshot, whose role and replica list stay those of the
+connect. A connection made straight to a sentinel is refused by the probe
+with a message that says what to set up instead.
+
+The CLI takes `--sentinel host:port` (repeatable) with the primary's name
+as the URL's host, and the password in `KEYFOLD_SENTINEL_PASSWORD`. A
+stored connection keeps the sentinels' password in a third keychain entry
+(`<id>:sentinel`). The index belongs to the primary's name: other
+sentinels for the same name keep it, another name drops it.
 
 ### SSH tunnels
 
@@ -630,7 +662,7 @@ results (CONCEPT 5.6 "later"), persisting the trigram setting on a profile
 results on the server, editing binary values, typing a key name or a
 pattern that is not UTF-8,
 type conversion of a key, pattern deletes while a scan runs (the scan owns
-the writer; the offer is hidden meanwhile), an undo, sentinel discovery,
+the writer; the offer is hidden meanwhile), an undo,
 a TLS server name that differs from the host, an encrypted client key,
 a node tag on index rows (the owning node follows
 from the slot, so it is derived instead of stored), re-routing a running

@@ -66,7 +66,6 @@ that left it open and what it would take.
   but not offered in the UI.
 - Re-routing a running cluster scan after a failover: the node's task
   fails and a rescan picks up the new topology (step eight).
-- Sentinel discovery (step eight).
 - Index modes (CONCEPT 7) are built since 2026-11-22. Still open: a session
   in mode "none" opens empty index files in the temp directory instead of
   none at all; the sample of an on-demand index runs once (no "sample
@@ -140,7 +139,14 @@ that left it open and what it would take.
 
 - Screenshots of the headless app fail on this desktop (X `get_image`);
   smokes rely on the backend log.
-- Sentinel.
+- Sentinel discovery is built since 2026-11-29. Still open: after a
+  failover the session's capability snapshot is stale (the header shows
+  the old role and replica list, and a replica-first scan may pick the node
+  that is now the primary) until the connection is opened again; a running
+  scan is not re-routed; the editor has no "find the primaries these
+  sentinels watch" (`SENTINEL MASTERS`); quick connect by URL has no
+  sentinel form; the subscription's move to a new primary has no test,
+  because the demoted node of the test pair stays reachable.
 - Unix sockets are built since 2026-11-29. Still open: a socket on the far
   side of an SSH tunnel (russh has `direct-streamlocal`; the tunnel's
   resolver hook only covers TCP).

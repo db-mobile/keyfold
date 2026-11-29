@@ -181,9 +181,16 @@ function Editor(props: EditorProps) {
             <span class="form-label">Connect over</span>
             <Select value={m.over()} onChange={(e) => m.setOver(e.currentTarget.value)}>
               <option value="tcp">TCP</option>
+              <option value="sentinel">Sentinels</option>
               <option value="socket">A Unix socket</option>
             </Select>
           </label>
+          <Show when={m.overSentinel()}>
+            <label class="form-group grow" title="Asked in this order for the address of the primary">
+              <span class="form-label">Sentinels</span>
+              <input class="entry monospace" value={m.sentinelNodes()} onInput={(e) => m.setSentinelNodes(e.currentTarget.value)} placeholder="host:26379, host:26379" spellcheck={false} />
+            </label>
+          </Show>
           <Show when={m.overTcp()}>
             <label class="form-group grow">
               <span class="form-label">Host</span>
@@ -205,6 +212,27 @@ function Editor(props: EditorProps) {
             <input class="entry monospace" type="number" min="0" value={m.d().db} onInput={(e) => m.setDb(e.currentTarget.value)} />
           </label>
         </div>
+        <Show when={m.overSentinel()}>
+          <div class="form-row">
+            <label class="form-group grow" title="The name in the sentinels' configuration: sentinel monitor <name> ...">
+              <span class="form-label">Primary name</span>
+              <input class="entry monospace" value={m.sentinel().master} onInput={(e) => m.setSentinelMaster(e.currentTarget.value)} placeholder="mymaster" spellcheck={false} />
+            </label>
+            <label class="form-group grow">
+              <span class="form-label">Sentinel user</span>
+              <input class="entry" value={m.sentinel().username ?? ""} onInput={(e) => m.setSentinelUser(e.currentTarget.value)} placeholder="Default user" spellcheck={false} />
+            </label>
+            <label class="form-group grow">
+              <span class="form-label">Sentinel password</span>
+              <input class="entry" type="password" value={m.sentinelSecret()} onInput={(e) => m.setSentinelSecret(e.currentTarget.value)} placeholder={m.sentinelSecretHint()} autocomplete="off" />
+            </label>
+          </div>
+          <Show when={m.canForgetSentinel()}>
+            <label class="check-row">
+              <input type="checkbox" class="check" checked={m.forgetSentinel()} onChange={(e) => m.setForgetSentinel(e.currentTarget.checked)} /> Remove the stored sentinel password from the keychain
+            </label>
+          </Show>
+        </Show>
         <div class="form-row">
           <label class="form-group grow">
             <span class="form-label">Username</span>

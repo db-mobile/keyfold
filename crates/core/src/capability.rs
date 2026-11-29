@@ -186,6 +186,11 @@ pub async fn probe(conn: &mut Conn, db: i64) -> Result<Capabilities> {
         .or_else(|| server_info.get("redis_mode"))
         .cloned()
         .unwrap_or_else(|| "unknown".into());
+    if mode == "sentinel" {
+        return Err(Error::Config(
+            "this is a sentinel, not a database server; set the connection to \"Sentinel\" and name the primary it watches".into(),
+        ));
+    }
     let role = repl_info.get("role").cloned().unwrap_or_else(|| "unknown".into());
 
     let dbsize = match dbsize {

@@ -30,13 +30,14 @@ pub mod route;
 pub mod scan;
 pub mod search;
 pub mod segment;
+pub mod sentinel;
 pub mod sysinfo;
 pub mod tunnel;
 pub mod value;
 
 pub use capability::{Capabilities, CommandState, ServerKind};
 pub use cluster::{NodeAddr, Role, Topology};
-pub use connection::{Conn, ConnectionManager, IndexMode, Profile, ScanTarget, Tag, TlsFiles};
+pub use connection::{Conn, ConnectionManager, IndexMode, Profile, ScanTarget, SentinelConfig, Tag, TlsFiles};
 pub use error::{Error, Result};
 pub use index::{Anchors, Index, IndexOptions, Location, Node, Row, ScanState, ScanStatus, SearchPage, Sort};
 pub use route::{Databases, Router};

@@ -21,7 +21,7 @@ function manager(initial: StoredProfile[] = [], orphans: OrphanIndex[] = []) {
     indexesOrphans: () => Promise.resolve([...left]),
     profileSave: vi.fn((input: ProfileInput, password: string | null) => {
       const before = stored.find((p) => p.id === input.id);
-      const saved = { ...input, id: input.id ?? "new-id", passwordSaved: password ? true : password === "" ? false : (before?.passwordSaved ?? false), sshSecretSaved: false };
+      const saved = { ...input, id: input.id ?? "new-id", passwordSaved: password ? true : password === "" ? false : (before?.passwordSaved ?? false), sshSecretSaved: false, sentinelSecretSaved: false };
       stored = [...stored.filter((p) => p.id !== saved.id), { ...saved, indexBytes: before?.indexBytes ?? 0 }];
       return Promise.resolve(saved);
     }),
@@ -100,6 +100,7 @@ describe("the editor", () => {
       host: "orders.internal",
       port: 6400,
       socket: null,
+      sentinel: null,
       db: 0,
       username: null,
       tls: false,
@@ -232,6 +233,34 @@ describe("the editor", () => {
     const again = await editor();
     await user.selectOptions(field(again, "Connect over"), "tcp");
     expect(field(again, "Host")).toHaveValue("127.0.0.1");
+  });
+
+  it("names sentinels and the primary instead of a host", async () => {
+    const { api, user } = manager();
+    await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
+    const dialog = await editor();
+    await user.type(field(dialog, "Name"), "Orders");
+    expect(within(dialog).queryByLabelText("Primary name")).not.toBeInTheDocument();
+    await user.selectOptions(field(dialog, "Connect over"), "sentinel");
+    expect(within(dialog).queryByLabelText("Host")).not.toBeInTheDocument();
+    await user.type(field(dialog, "Sentinels"), "s1.internal:26379, s2.internal:26379 s3.internal");
+    await user.type(field(dialog, "Primary name"), "orders");
+    await user.type(field(dialog, "Sentinel password"), "watchers");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
+    const [input, password, sshSecret, sentinelSecret] = api.profileSave.mock.calls[0];
+    expect(input.sentinel).toEqual({ master: "orders", nodes: ["s1.internal:26379", "s2.internal:26379", "s3.internal"], username: null });
+    expect([input.socket, password, sshSecret, sentinelSecret]).toEqual([null, null, null, "watchers"]);
+    expect(await screen.findByText("orders (sentinel)/0")).toBeInTheDocument();
+
+    // TLS and the tunnel stay available, and TCP brings the sentinels back when chosen again
+    await user.click(within(await openMenu(user, "Orders")).getByRole("menuitem", { name: "Edit…" }));
+    const again = await editor();
+    expect(field(again, "Sentinels")).toHaveValue("s1.internal:26379, s2.internal:26379, s3.internal");
+    expect(within(again).getByRole("switch", { name: "TLS" })).toBeEnabled();
+    await user.selectOptions(field(again, "Connect over"), "tcp");
+    await user.selectOptions(field(again, "Connect over"), "sentinel");
+    expect(field(again, "Primary name")).toHaveValue("orders");
   });
 
   it("takes the certificate files only with TLS", async () => {

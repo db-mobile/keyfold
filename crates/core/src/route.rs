@@ -270,10 +270,28 @@ impl Router {
             hop.addr = Some(target);
             return true;
         }
-        if is_transport(e) && !hop.reconnected {
+        // behind sentinels, a primary that is gone or answers READONLY has
+        // been replaced: ask where the new one is before the one retry
+        let sentinel = self.topology.is_none() && self.manager.profile().sentinel.is_some();
+        if (is_transport(e) || (sentinel && is_readonly(e))) && !hop.reconnected {
             hop.reconnected = true;
             if let Some(a) = &hop.addr {
                 self.forget(a);
+            }
+            if sentinel && hop.addr.as_ref().is_none_or(|a| *a == self.seed) {
+                match self.manager.connect().await {
+                    Ok(conn) => {
+                        let addr = conn.addr().clone();
+                        if addr != self.seed {
+                            tracing::info!(old = %self.seed, new = %addr, "the sentinels name a new primary");
+                        }
+                        self.conns.remove(&self.seed);
+                        self.conns.insert(addr.clone(), conn);
+                        self.seed = addr.clone();
+                        hop.addr = Some(addr);
+                    }
+                    Err(e) => tracing::debug!("asking the sentinels again failed: {e}"),
+                }
             }
             return true;
         }
@@ -377,6 +395,11 @@ pub fn parse_keyspace(text: &str) -> Vec<(i64, u64)> {
             Some((db, keys))
         })
         .collect()
+}
+
+/// What a demoted primary answers to a write.
+fn is_readonly(e: &Error) -> bool {
+    matches!(e, Error::Server { code, .. } if code == "READONLY")
 }
 
 fn is_transport(e: &Error) -> bool {

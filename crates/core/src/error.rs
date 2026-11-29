@@ -40,6 +40,10 @@ pub enum Error {
     /// from the one that is).
     #[error("{}", host_key_text(.0))]
     HostKey(Box<crate::tunnel::HostKey>),
+    /// A sentinel could not say where the primary is, or what it said did
+    /// not hold up.
+    #[error("sentinel {sentinel}: {detail}")]
+    Sentinel { sentinel: String, detail: String },
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 }

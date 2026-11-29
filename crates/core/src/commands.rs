@@ -442,6 +442,13 @@ pub mod testing {
         c
     }
 
+    /// `SENTINEL FAILOVER name`: promote a replica now.
+    pub fn sentinel_failover(name: &str) -> Cmd {
+        let mut c = redis::cmd("SENTINEL");
+        c.arg("FAILOVER").arg(name);
+        c
+    }
+
     pub fn cluster_keyslot(key: &[u8]) -> Cmd {
         let mut c = redis::cmd("CLUSTER");
         c.arg("KEYSLOT").arg(key);
@@ -468,6 +475,15 @@ pub fn cluster_shards() -> Cmd {
 pub fn cluster_slots() -> Cmd {
     let mut c = redis::cmd("CLUSTER");
     c.arg("SLOTS");
+    c
+}
+
+/// `SENTINEL GET-MASTER-ADDR-BY-NAME name`, sent to a sentinel: where the
+/// primary it watches under that name is now. Redis and Valkey both
+/// answer this spelling.
+pub fn sentinel_primary_addr(name: &str) -> Cmd {
+    let mut c = redis::cmd("SENTINEL");
+    c.arg("GET-MASTER-ADDR-BY-NAME").arg(name);
     c
 }
 

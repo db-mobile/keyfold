@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use keyfold_core::{IndexMode, Profile, ScanProfile, ScanTarget, Tag};
+use keyfold_core::{IndexMode, NodeAddr, Profile, ScanProfile, ScanTarget, Tag};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
@@ -27,6 +27,13 @@ pub struct StoredProfile {
     /// `port`, which are kept for when the user switches back.
     #[serde(default)]
     pub socket: Option<String>,
+    /// Ask these sentinels for the primary instead of connecting to
+    /// `host` and `port`.
+    #[serde(default)]
+    pub sentinel: Option<StoredSentinel>,
+    /// The sentinels' password is in the OS keychain.
+    #[serde(default)]
+    pub sentinel_secret_saved: bool,
     /// The database a connect opens; the header switches from there.
     #[serde(default)]
     pub db: i64,
@@ -62,6 +69,55 @@ pub struct StoredProfile {
     /// The bastion's password or key passphrase is in the OS keychain.
     #[serde(default)]
     pub ssh_secret_saved: bool,
+}
+
+/// The sentinels of a stored connection. Their password is in the
+/// keychain under its own entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredSentinel {
+    /// The name the sentinels watch the primary under.
+    pub master: String,
+    /// `host:port`, asked in this order.
+    pub nodes: Vec<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+}
+
+impl StoredSentinel {
+    fn validated(mut self) -> Result<StoredSentinel, String> {
+        self.master = self.master.trim().to_string();
+        self.username = self.username.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        if self.master.is_empty() || self.master.contains(char::is_whitespace) {
+            return Err("the sentinels need the name of the primary they watch".into());
+        }
+        self.nodes = self.nodes.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+        if self.nodes.is_empty() {
+            return Err("list at least one sentinel as host:port".into());
+        }
+        self.addrs()?;
+        Ok(self)
+    }
+
+    /// A sentinel without a port listens on 26379.
+    fn addrs(&self) -> Result<Vec<NodeAddr>, String> {
+        self.nodes
+            .iter()
+            .map(|n| {
+                let (host, port) = match n.rsplit_once(':') {
+                    Some((host, port)) => (host, port.parse::<u16>().ok().filter(|p| *p > 0)),
+                    None => (n.as_str(), Some(26379)),
+                };
+                match port {
+                    Some(port) if !host.is_empty() && !host.contains(char::is_whitespace) && !host.contains('/') => Ok(NodeAddr {
+                        host: host.to_string(),
+                        port,
+                    }),
+                    _ => Err(format!("not a sentinel address (host:port): {n:?}")),
+                }
+            })
+            .collect()
+    }
 }
 
 /// PEM files of a TLS connection, as the paths the user entered. Only the
@@ -169,16 +225,45 @@ fn default_target() -> String {
 
 /// What a profile connects to, as one comparable text: a change of it
 /// means another server, whose keys must not meet the old index.
-fn address(socket: Option<&str>, host: &str, port: u16) -> String {
-    match socket.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(socket) => socket.to_string(),
-        None => format!("{}:{port}", host.trim()),
+fn address(socket: Option<&str>, sentinel: Option<&StoredSentinel>, host: &str, port: u16) -> String {
+    match (socket.map(str::trim).filter(|s| !s.is_empty()), sentinel) {
+        (Some(socket), _) => socket.to_string(),
+        // the primary's name is the server; which sentinels are asked is not
+        (None, Some(s)) => format!("sentinel:{}", s.master.trim()),
+        (None, None) => format!("{}:{port}", host.trim()),
     }
 }
 
 impl StoredProfile {
     fn address(&self) -> String {
-        address(self.socket.as_deref(), &self.host, self.port)
+        address(self.socket.as_deref(), self.sentinel.as_ref(), &self.host, self.port)
+    }
+
+    /// The session profile with every secret the keychain holds for it.
+    fn to_profile_from_keychain(&self, known_hosts: Option<PathBuf>) -> Result<Profile, String> {
+        let get = |saved: bool, account: &str, what: &str| -> Result<Option<String>, String> {
+            if !saved {
+                return Ok(None);
+            }
+            Ok(Some(secrets::get(account)?.ok_or_else(|| {
+                format!(
+                    "the {what} of {:?} is no longer in the OS keychain; edit the connection and enter it again",
+                    self.name
+                )
+            })?))
+        };
+        let password = get(self.password_saved, &self.id, "password")?;
+        let ssh_secret = get(self.ssh_secret_saved, &secrets::ssh_account(&self.id), "SSH secret")?;
+        let sentinel_secret = get(
+            self.sentinel_secret_saved,
+            &secrets::sentinel_account(&self.id),
+            "sentinel password",
+        )?;
+        let mut profile = self.to_profile_with(password, ssh_secret, known_hosts)?;
+        if let Some(s) = &mut profile.sentinel {
+            s.password = sentinel_secret;
+        }
+        Ok(profile)
     }
 
     /// Trim the text fields and refuse what a connect could not use.
@@ -202,6 +287,9 @@ impl StoredProfile {
             }
             // a file on this machine: there is nothing for TLS to verify
             self.tls = false;
+            self.sentinel = None;
+        } else if let Some(sentinel) = self.sentinel.take() {
+            self.sentinel = Some(sentinel.validated()?);
         } else {
             if self.host.is_empty() || self.host.contains(char::is_whitespace) || self.host.contains('/') {
                 return Err(format!("not a host name: {:?}", self.host));
@@ -230,6 +318,9 @@ impl StoredProfile {
             self.tls_insecure = false;
         }
         self.tls_files = self.tls_files.validated(self.tls)?;
+        if self.sentinel.is_none() {
+            self.sentinel_secret_saved = false;
+        }
         self.ssh = self.ssh.map(StoredSsh::validated).transpose()?;
         if self.ssh.as_ref().is_none_or(|s| s.auth == "agent") {
             self.ssh_secret_saved = false;
@@ -265,9 +356,21 @@ impl StoredProfile {
             }),
         };
         let socket = self.socket.as_deref().map(expand_home);
-        let (host, port) = match &socket {
-            Some(path) => (path.to_string_lossy().into_owned(), 0),
-            None => (self.host.clone(), self.port),
+        let sentinel = match &self.sentinel {
+            Some(s) => Some(keyfold_core::SentinelConfig {
+                master: s.master.clone(),
+                nodes: s.addrs()?,
+                username: s.username.clone(),
+                password: None,
+            }),
+            None => None,
+        };
+        // behind sentinels the profile has no address of its own: the
+        // primary's name stands in until they are asked
+        let (host, port) = match (&socket, &sentinel) {
+            (Some(path), _) => (path.to_string_lossy().into_owned(), 0),
+            (None, Some(s)) => (s.master.clone(), 0),
+            (None, None) => (self.host.clone(), self.port),
         };
         Ok(Profile {
             id: self.id.clone(),
@@ -275,6 +378,7 @@ impl StoredProfile {
             host,
             port,
             socket,
+            sentinel,
             username: self.username.clone(),
             password,
             db: self.db,
@@ -474,6 +578,8 @@ pub struct ProfileInput {
     port: u16,
     #[serde(default)]
     socket: Option<String>,
+    #[serde(default)]
+    sentinel: Option<StoredSentinel>,
     db: i64,
     username: Option<String>,
     tls: bool,
@@ -505,6 +611,7 @@ pub async fn profile_save(
     profile: ProfileInput,
     password: Option<String>,
     ssh_secret: Option<String>,
+    sentinel_secret: Option<String>,
 ) -> Result<StoredProfile, String> {
     let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let open = match &profile.id {
@@ -519,7 +626,7 @@ pub async fn profile_save(
         };
         let moved = existing
             .as_ref()
-            .is_some_and(|e| e.address() != address(profile.socket.as_deref(), &profile.host, profile.port));
+            .is_some_and(|e| e.address() != address(profile.socket.as_deref(), profile.sentinel.as_ref(), &profile.host, profile.port));
         if moved && open {
             return Err("disconnect before you change the address".into());
         }
@@ -531,6 +638,8 @@ pub async fn profile_save(
             host: profile.host,
             port: profile.port,
             socket: profile.socket,
+            sentinel: profile.sentinel,
+            sentinel_secret_saved: existing.as_ref().is_some_and(|e| e.sentinel_secret_saved),
             db: profile.db,
             username: profile.username,
             tls: profile.tls,
@@ -583,6 +692,22 @@ pub async fn profile_save(
                 stored.ssh_secret_saved = true;
             }
         }
+        // the sentinels' password: the same three answers once more
+        let had_secret = existing.as_ref().is_some_and(|e| e.sentinel_secret_saved);
+        let account = secrets::sentinel_account(&stored.id);
+        match sentinel_secret.as_deref() {
+            None if stored.sentinel.is_some() => stored.sentinel_secret_saved = had_secret,
+            Some(secret) if stored.sentinel.is_some() && !secret.is_empty() => {
+                secrets::set(&account, secret)?;
+                stored.sentinel_secret_saved = true;
+            }
+            _ => {
+                if had_secret {
+                    secrets::delete(&account)?;
+                }
+                stored.sentinel_secret_saved = false;
+            }
+        }
         store.upsert(stored.clone())?;
         if moved {
             remove_index(&cache_dir, &stored.id)?;
@@ -617,6 +742,11 @@ pub async fn profile_delete(
             && let Err(e) = secrets::delete(&secrets::ssh_account(&id))
         {
             tracing::warn!(%id, "keychain entry of the SSH tunnel not removed: {e}");
+        }
+        if removed.sentinel_secret_saved
+            && let Err(e) = secrets::delete(&secrets::sentinel_account(&id))
+        {
+            tracing::warn!(%id, "keychain entry of the sentinels not removed: {e}");
         }
         remove_index(&cache_dir, &id)?;
         tracing::info!(%id, name = %removed.name, "stored connection deleted");
@@ -748,27 +878,7 @@ pub async fn connect_profile(
     let known_hosts = known_hosts_file(&app)?;
     let profile = blocking(move || {
         let stored = store.get(&wanted)?.ok_or_else(|| format!("no stored connection {wanted}"))?;
-        let password = if stored.password_saved {
-            Some(secrets::get(&stored.id)?.ok_or_else(|| {
-                format!(
-                    "the password of {:?} is no longer in the OS keychain; edit the connection and enter it again",
-                    stored.name
-                )
-            })?)
-        } else {
-            None
-        };
-        let ssh_secret = if stored.ssh_secret_saved {
-            Some(secrets::get(&secrets::ssh_account(&stored.id))?.ok_or_else(|| {
-                format!(
-                    "the SSH secret of {:?} is no longer in the OS keychain; edit the connection and enter it again",
-                    stored.name
-                )
-            })?)
-        } else {
-            None
-        };
-        stored.to_profile_with(password, ssh_secret, Some(known_hosts))
+        stored.to_profile_from_keychain(Some(known_hosts))
     })
     .await?;
     let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
@@ -859,6 +969,8 @@ mod tests {
             host: "cache.example".into(),
             port: 6380,
             socket: None,
+            sentinel: None,
+            sentinel_secret_saved: false,
             db: 2,
             username: Some("browser".into()),
             tls: true,
@@ -1059,6 +1171,49 @@ mod tests {
             ..with("/run/valkey.sock")
         };
         assert!(tunnelled.validated().is_err());
+    }
+
+    #[test]
+    fn sentinels_replace_the_address_and_carry_no_password() {
+        let with = |master: &str, nodes: &[&str]| StoredProfile {
+            sentinel: Some(StoredSentinel {
+                master: master.into(),
+                nodes: nodes.iter().map(|n| n.to_string()).collect(),
+                username: Some(" ".into()),
+            }),
+            sentinel_secret_saved: true,
+            host: "".into(),
+            ..sample("a", "A")
+        };
+        let v = with(" orders ", &[" s1.example:26379 ", "", "s2.example"]).validated().unwrap();
+        let s = v.sentinel.clone().unwrap();
+        assert_eq!((s.master.as_str(), s.username), ("orders", None));
+        assert_eq!(s.nodes, ["s1.example:26379", "s2.example"]);
+        let p = v.to_profile_with(Some("server-pw".into()), None, None).unwrap();
+        let config = p.sentinel.unwrap();
+        assert_eq!(
+            config.nodes.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["s1.example:26379", "s2.example:26379"]
+        );
+        assert_eq!((config.master.as_str(), config.password), ("orders", None));
+        assert_eq!((p.host.as_str(), p.port), ("orders", 0));
+        // the primary's name is the server: other sentinels for it keep the index
+        assert_eq!(v.address(), with("orders", &["other:1"]).address());
+        assert_ne!(v.address(), with("stock", &["s1.example:26379"]).address());
+        assert!(serde_json::to_string(&v).unwrap().contains("sentinelSecretSaved"));
+
+        assert!(with("", &["s1:26379"]).validated().is_err());
+        assert!(with("orders", &[]).validated().is_err());
+        assert!(with("orders", &["s1:port"]).validated().is_err());
+        assert!(with("orders", &["s1:0"]).validated().is_err());
+        // without sentinels nothing says a password of theirs is stored
+        let plain = StoredProfile {
+            sentinel_secret_saved: true,
+            ..sample("a", "A")
+        }
+        .validated()
+        .unwrap();
+        assert!(!plain.sentinel_secret_saved);
     }
 
     #[test]
