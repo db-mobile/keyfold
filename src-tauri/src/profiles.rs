@@ -23,6 +23,10 @@ pub struct StoredProfile {
     pub name: String,
     pub host: String,
     pub port: u16,
+    /// The path of a Unix socket to connect to instead of `host` and
+    /// `port`, which are kept for when the user switches back.
+    #[serde(default)]
+    pub socket: Option<String>,
     /// The database a connect opens; the header switches from there.
     #[serde(default)]
     pub db: i64,
@@ -163,7 +167,20 @@ fn default_target() -> String {
     "auto".into()
 }
 
+/// What a profile connects to, as one comparable text: a change of it
+/// means another server, whose keys must not meet the old index.
+fn address(socket: Option<&str>, host: &str, port: u16) -> String {
+    match socket.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(socket) => socket.to_string(),
+        None => format!("{}:{port}", host.trim()),
+    }
+}
+
 impl StoredProfile {
+    fn address(&self) -> String {
+        address(self.socket.as_deref(), &self.host, self.port)
+    }
+
     /// Trim the text fields and refuse what a connect could not use.
     pub fn validated(mut self) -> Result<StoredProfile, String> {
         self.name = self.name.trim().to_string();
@@ -172,11 +189,26 @@ impl StoredProfile {
         if self.name.is_empty() {
             return Err("the connection needs a name".into());
         }
-        if self.host.is_empty() || self.host.contains(char::is_whitespace) || self.host.contains('/') {
-            return Err(format!("not a host name: {:?}", self.host));
-        }
-        if self.port == 0 {
-            return Err("the port must be between 1 and 65535".into());
+        self.socket = self.socket.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(socket) = &self.socket {
+            if !cfg!(unix) {
+                return Err("Unix sockets need a Unix system".into());
+            }
+            if !socket.starts_with('/') && !socket.starts_with("~/") {
+                return Err(format!("the socket needs its full path: {socket:?}"));
+            }
+            if self.ssh.is_some() {
+                return Err("a Unix socket is not reached through an SSH tunnel".into());
+            }
+            // a file on this machine: there is nothing for TLS to verify
+            self.tls = false;
+        } else {
+            if self.host.is_empty() || self.host.contains(char::is_whitespace) || self.host.contains('/') {
+                return Err(format!("not a host name: {:?}", self.host));
+            }
+            if self.port == 0 {
+                return Err("the port must be between 1 and 65535".into());
+            }
         }
         if self.db < 0 {
             return Err(format!("no database {}", self.db));
@@ -232,11 +264,17 @@ impl StoredProfile {
                 known_hosts,
             }),
         };
+        let socket = self.socket.as_deref().map(expand_home);
+        let (host, port) = match &socket {
+            Some(path) => (path.to_string_lossy().into_owned(), 0),
+            None => (self.host.clone(), self.port),
+        };
         Ok(Profile {
             id: self.id.clone(),
             name: self.name.clone(),
-            host: self.host.clone(),
-            port: self.port,
+            host,
+            port,
+            socket,
             username: self.username.clone(),
             password,
             db: self.db,
@@ -434,6 +472,8 @@ pub struct ProfileInput {
     name: String,
     host: String,
     port: u16,
+    #[serde(default)]
+    socket: Option<String>,
     db: i64,
     username: Option<String>,
     tls: bool,
@@ -479,9 +519,9 @@ pub async fn profile_save(
         };
         let moved = existing
             .as_ref()
-            .is_some_and(|e| e.host != profile.host.trim() || e.port != profile.port);
+            .is_some_and(|e| e.address() != address(profile.socket.as_deref(), &profile.host, profile.port));
         if moved && open {
-            return Err("disconnect before you change the host or port".into());
+            return Err("disconnect before you change the address".into());
         }
         let mut stored = StoredProfile {
             id: existing
@@ -490,6 +530,7 @@ pub async fn profile_save(
             name: profile.name,
             host: profile.host,
             port: profile.port,
+            socket: profile.socket,
             db: profile.db,
             username: profile.username,
             tls: profile.tls,
@@ -667,6 +708,7 @@ pub struct UrlParts {
     name: String,
     host: String,
     port: u16,
+    socket: Option<String>,
     db: i64,
     username: Option<String>,
     password: Option<String>,
@@ -677,10 +719,13 @@ pub struct UrlParts {
 #[tauri::command]
 pub fn profile_from_url(url: String) -> Result<UrlParts, String> {
     let p = Profile::from_url(url.trim()).map_err(|e| e.to_string())?;
+    // a socket URL fills the socket and leaves the editor's host alone
+    let socket = p.socket.as_ref().map(|s| s.to_string_lossy().into_owned());
     Ok(UrlParts {
-        name: format!("{}:{}", p.host, p.port),
-        host: p.host,
-        port: p.port,
+        name: p.addr().to_string(),
+        host: if socket.is_some() { "127.0.0.1".into() } else { p.host },
+        port: if socket.is_some() { 6379 } else { p.port },
+        socket,
         db: p.db,
         username: p.username,
         password: p.password,
@@ -813,6 +858,7 @@ mod tests {
             name: name.into(),
             host: "cache.example".into(),
             port: 6380,
+            socket: None,
             db: 2,
             username: Some("browser".into()),
             tls: true,
@@ -975,6 +1021,44 @@ mod tests {
         assert!(store.upsert(sample("a", "orders")).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_replaces_host_and_port_and_takes_no_tls_or_tunnel() {
+        let with = |socket: &str| StoredProfile {
+            socket: Some(socket.into()),
+            host: "".into(),
+            ..sample("a", "A")
+        };
+        let v = with(" /run/valkey.sock ").validated().unwrap();
+        assert_eq!((v.socket.as_deref(), v.tls), (Some("/run/valkey.sock"), false));
+        let p = v.to_profile_with(None, None, None).unwrap();
+        assert_eq!(
+            (p.host.as_str(), p.port, p.addr().to_string().as_str()),
+            ("/run/valkey.sock", 0, "/run/valkey.sock")
+        );
+        assert_eq!(p.socket, Some(PathBuf::from("/run/valkey.sock")));
+        assert_eq!(v.address(), "/run/valkey.sock");
+        assert_ne!(v.address(), sample("a", "A").address());
+
+        assert!(
+            with("valkey.sock").validated().is_err(),
+            "a relative path depends on where the app was started"
+        );
+        // blank means "not a socket", and then the host is checked again
+        assert!(with("  ").validated().is_err());
+        let tunnelled = StoredProfile {
+            ssh: Some(StoredSsh {
+                host: "b".into(),
+                port: 22,
+                user: "u".into(),
+                auth: "agent".into(),
+                key_path: None,
+            }),
+            ..with("/run/valkey.sock")
+        };
+        assert!(tunnelled.validated().is_err());
     }
 
     #[test]

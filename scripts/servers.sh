@@ -15,6 +15,8 @@
 # only, with a certificate signed by a throwaway CA (target/test-tls): one
 # that takes any client and one that wants a client certificate.
 #
+# The primary also listens on a Unix socket in target/test-sock.
+#
 # Usage: scripts/servers.sh start <image>   prints the env the tests read
 #        scripts/servers.sh stop
 #        scripts/servers.sh env              prints the env again
@@ -26,6 +28,7 @@ CLUSTER_BASE=$((PORT + 10))
 CLUSTER_NODES=6
 SSH_PORT=$((PORT + 32))
 SSH_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/test-ssh"
+SOCK_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/test-sock"
 TLS_PORT=$((PORT + 2))
 MTLS_PORT=$((PORT + 3))
 TLS_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/test-tls"
@@ -34,6 +37,7 @@ env_lines() {
   echo "KEYFOLD_TEST_URL=redis://127.0.0.1:${PORT}/15"
   echo "KEYFOLD_TEST_REPLICA=1"
   echo "KEYFOLD_TEST_CLUSTER_URL=redis://127.0.0.1:${CLUSTER_BASE}/0"
+  echo "KEYFOLD_TEST_UNIX_URL=unix://${SOCK_DIR}/primary.sock?db=15"
   echo "KEYFOLD_TEST_TLS_URL=rediss://127.0.0.1:${TLS_PORT}/15"
   echo "KEYFOLD_TEST_MTLS_URL=rediss://127.0.0.1:${MTLS_PORT}/15"
   echo "KEYFOLD_TEST_TLS_DIR=${TLS_DIR}"
@@ -46,7 +50,7 @@ env_lines() {
 }
 
 stop() {
-  rm -rf "$SSH_DIR" "$TLS_DIR"
+  rm -rf "$SSH_DIR" "$TLS_DIR" "$SOCK_DIR"
   for n in keyfold-srv-tls keyfold-srv-primary keyfold-srv-replica keyfold-srv-cluster keyfold-srv-inner keyfold-srv-ssh; do
     docker rm -f "$n" >/dev/null 2>&1 || true
   done
@@ -140,8 +144,11 @@ start() {
   local image=$1
   stop
   start_tls "$image"
-  docker run -d --rm --name keyfold-srv-primary --network host "$image" \
-    sh -c 'exec $(command -v valkey-server || command -v redis-server) --port '"$PORT"' --bind 127.0.0.1 --save "" --appendonly no' >/dev/null
+  # the primary also listens on a socket in a directory of this checkout
+  mkdir -p "$SOCK_DIR"
+  docker run -d --rm --name keyfold-srv-primary --network host -v "$SOCK_DIR:/sock" "$image" \
+    sh -c 'exec $(command -v valkey-server || command -v redis-server) --port '"$PORT"' --bind 127.0.0.1 --save "" --appendonly no \
+      --unixsocket /sock/primary.sock --unixsocketperm 777' >/dev/null
   docker run -d --rm --name keyfold-srv-replica --network host "$image" \
     sh -c 'exec $(command -v valkey-server || command -v redis-server) --port '"$REPLICA_PORT"' --bind 127.0.0.1 --save "" --appendonly no \
       --replicaof 127.0.0.1 '"$PORT"' --replica-announce-ip 127.0.0.1 --replica-announce-port '"$REPLICA_PORT" >/dev/null

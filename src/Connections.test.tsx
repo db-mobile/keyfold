@@ -37,7 +37,7 @@ function manager(initial: StoredProfile[] = [], orphans: OrphanIndex[] = []) {
       left = left.filter((o) => o.name !== name);
       return Promise.resolve();
     }),
-    profileFromUrl: vi.fn(() => Promise.resolve({ name: "cache.internal", host: "cache.internal", port: 6380, db: 2, username: "app", password: "s3cret", tls: true, tlsInsecure: false })),
+    profileFromUrl: vi.fn(() => Promise.resolve({ name: "cache.internal", host: "cache.internal", port: 6380, socket: null, db: 2, username: "app", password: "s3cret", tls: true, tlsInsecure: false })),
   });
   const onConnect = vi.fn(() => Promise.resolve());
   const onConnectProfile = vi.fn(() => Promise.resolve());
@@ -99,6 +99,7 @@ describe("the editor", () => {
       name: "Orders",
       host: "orders.internal",
       port: 6400,
+      socket: null,
       db: 0,
       username: null,
       tls: false,
@@ -201,6 +202,36 @@ describe("the editor", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.profileSave).toHaveBeenCalled());
     expect(api.profileSave.mock.calls[0][1]).toBe("");
+  });
+
+  it("connects over a socket without TLS or a tunnel", async () => {
+    const { api, user } = manager();
+    await user.click((await screen.findAllByRole("button", { name: "New connection" }))[0]);
+    const dialog = await editor();
+    await user.type(field(dialog, "Name"), "Local");
+    await user.click(within(dialog).getByRole("switch", { name: "TLS" }));
+    await user.selectOptions(field(dialog, "Connect over"), "socket");
+    expect(within(dialog).queryByLabelText("Host")).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("switch", { name: "TLS" })).toBeDisabled();
+    expect(within(dialog).getByRole("switch", { name: "TLS" })).not.toBeChecked();
+    expect(within(dialog).getByRole("switch", { name: /^SSH tunnel/ })).toBeDisabled();
+
+    // an empty path is caught before anything is sent
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText("Enter the path of the socket.")).toBeInTheDocument();
+    expect(api.profileSave).not.toHaveBeenCalled();
+
+    await user.type(field(dialog, "Socket"), "/run/valkey/valkey.sock");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
+    expect(api.profileSave.mock.calls[0][0]).toMatchObject({ socket: "/run/valkey/valkey.sock", tls: false, ssh: null });
+    expect(await screen.findByText("/run/valkey/valkey.sock/0")).toBeInTheDocument();
+
+    // back to TCP: the host that was there is still there
+    await user.click(within(await openMenu(user, "Local")).getByRole("menuitem", { name: "Edit…" }));
+    const again = await editor();
+    await user.selectOptions(field(again, "Connect over"), "tcp");
+    expect(field(again, "Host")).toHaveValue("127.0.0.1");
   });
 
   it("takes the certificate files only with TLS", async () => {

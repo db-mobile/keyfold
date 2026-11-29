@@ -62,6 +62,10 @@ pub struct NodeAddr {
 
 impl fmt::Display for NodeAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // port 0 is a Unix socket; its path is the whole address
+        if self.port == 0 {
+            return f.write_str(&self.host);
+        }
         write!(f, "{}:{}", self.host, self.port)
     }
 }

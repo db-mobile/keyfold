@@ -125,6 +125,10 @@ pub struct Profile {
     pub tls_insecure: bool,
     /// A private CA and a client certificate, as files.
     pub tls_files: TlsFiles,
+    /// Reach the profile's own node over this Unix socket. `host` then
+    /// holds the path as text and `port` is 0, so the node has an address
+    /// like any other; nodes the server announces stay TCP.
+    pub socket: Option<PathBuf>,
     pub tag: Tag,
     /// `None` means "follow the tag": on for prod, off otherwise.
     pub ephemeral_index: Option<bool>,
@@ -181,27 +185,48 @@ impl TlsFiles {
 
 /// Id of a profile that exists only as a URL (CLI, quick connect).
 fn url_id(host: &str, port: u16, db: i64) -> String {
+    if port == 0 {
+        // a socket path: a folder name must not contain its separators
+        let path: String = host
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        return format!("unix{path}_{db}");
+    }
     format!("{host}_{port}_{db}")
 }
 
 impl Profile {
     /// Build a profile from a `redis://`, `rediss://`, `valkey://` or
-    /// `valkeys://` URL. The id is derived from host, port and db so that
+    /// `valkeys://` URL, or from `unix://`, `redis+unix://` or
+    /// `valkey+unix://` with the path of a socket (`?db=1` selects a
+    /// database). The id is derived from host, port and db so that
     /// the CLI gets a stable index file per target.
     pub fn from_url(url: &str) -> Result<Profile> {
         let parsed = redis::parse_redis_url(url).ok_or_else(|| Error::Config(format!("not a server URL: {url}")))?;
         let info: ConnectionInfo = redis::IntoConnectionInfo::into_connection_info(parsed)?;
+        let mut socket = None;
         let (host, port, tls, tls_insecure) = match info.addr() {
             ConnectionAddr::Tcp(h, p) => (h.clone(), *p, false, false),
             ConnectionAddr::TcpTls { host, port, insecure, .. } => (host.clone(), *port, true, *insecure),
-            ConnectionAddr::Unix(p) => return Err(Error::Config(format!("unix sockets are not supported yet: {}", p.display()))),
+            ConnectionAddr::Unix(p) => {
+                socket = Some(p.clone());
+                (p.to_string_lossy().into_owned(), 0, false, false)
+            }
             other => return Err(Error::Config(format!("unsupported address kind: {other:?}"))),
         };
+        let addr = NodeAddr { host: host.clone(), port };
         let r: &RedisConnectionInfo = info.redis_settings();
         let db = r.db();
         Ok(Profile {
             id: url_id(&host, port, db),
-            name: format!("{host}:{port}/{db}"),
+            name: format!("{addr}/{db}"),
             host,
             port,
             username: r.username().map(str::to_string),
@@ -210,6 +235,7 @@ impl Profile {
             tls,
             tls_insecure,
             tls_files: TlsFiles::default(),
+            socket,
             tag: Tag::Dev,
             ephemeral_index: None,
             substring_index: false,
@@ -229,7 +255,7 @@ impl Profile {
         let mut other = Profile { db, ..self.clone() };
         if self.id == url_id(&self.host, self.port, self.db) {
             other.id = url_id(&self.host, self.port, db);
-            other.name = format!("{}:{}/{db}", self.host, self.port);
+            other.name = format!("{}/{db}", self.addr());
         }
         other
     }
@@ -258,7 +284,9 @@ impl Profile {
     }
 
     fn connection_info(&self, protocol: ProtocolVersion, node: &NodeAddr, db: i64) -> ConnectionInfo {
-        let addr = if self.tls {
+        let addr = if let Some(socket) = self.socket.as_ref().filter(|_| *node == self.addr()) {
+            ConnectionAddr::Unix(socket.clone())
+        } else if self.tls {
             ConnectionAddr::TcpTls {
                 host: node.host.clone(),
                 port: node.port,
@@ -403,7 +431,7 @@ impl ConnectionManager {
         Ok(Conn {
             inner,
             protocol,
-            label: format!("{}:{}/{}", node.host, node.port, self.profile.db),
+            label: format!("{node}/{}", self.profile.db),
             addr: node.clone(),
             denials: self.denials.clone(),
         })
@@ -420,6 +448,19 @@ impl ConnectionManager {
     /// The crate's client for `node`: the one place an address, the
     /// credentials and the TLS files of the profile come together.
     fn client(&self, protocol: ProtocolVersion, node: &NodeAddr) -> Result<redis::Client> {
+        if self.profile.socket.is_some() {
+            if !cfg!(unix) {
+                return Err(Error::Config("Unix sockets need a Unix system".into()));
+            }
+            // a socket is a file on this machine: there is nothing for TLS
+            // to verify, and a tunnel would look for it on the bastion
+            if self.profile.tls {
+                return Err(Error::Config("a Unix socket takes no TLS".into()));
+            }
+            if self.tunnel.is_some() {
+                return Err(Error::Config("a Unix socket is not reached through an SSH tunnel".into()));
+            }
+        }
         if self.profile.tls {
             // rustls takes its crypto provider from the process; without
             // one the first handshake panics. An error only says that one
@@ -580,6 +621,36 @@ mod tests {
         assert_eq!(v.db, 0);
 
         assert!(Profile::from_url("http://nope").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_url_is_a_profile_with_a_path_for_an_address() {
+        let p = Profile::from_url("unix:///run/valkey/valkey.sock?db=2").unwrap();
+        assert_eq!(p.socket.as_deref(), Some(std::path::Path::new("/run/valkey/valkey.sock")));
+        assert_eq!((p.port, p.db, p.tls), (0, 2, false));
+        assert_eq!(p.addr().to_string(), "/run/valkey/valkey.sock");
+        assert_eq!(p.name, "/run/valkey/valkey.sock/2");
+        // the index folder is one path component
+        assert_eq!(p.id, "unix_run_valkey_valkey.sock_2");
+        let other = p.with_db(0);
+        assert_eq!(
+            (other.id.as_str(), other.name.as_str()),
+            ("unix_run_valkey_valkey.sock_0", "/run/valkey/valkey.sock/0")
+        );
+        assert!(Profile::from_url("redis+unix:///tmp/r.sock").unwrap().socket.is_some());
+
+        // only the profile's own node is the socket; an announced node is TCP
+        let own = p.connection_info(ProtocolVersion::RESP3, &p.addr(), 2);
+        assert!(matches!(own.addr(), ConnectionAddr::Unix(_)));
+        let replica = NodeAddr {
+            host: "10.0.0.2".into(),
+            port: 6379,
+        };
+        assert!(matches!(
+            p.connection_info(ProtocolVersion::RESP3, &replica, 2).addr(),
+            ConnectionAddr::Tcp(..)
+        ));
     }
 
     #[test]

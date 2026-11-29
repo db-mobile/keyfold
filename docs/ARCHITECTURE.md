@@ -70,7 +70,7 @@ polite profile and an in-memory index.
 
 Live-server tests need `KEYFOLD_TEST_URL` (the database is flushed);
 the replica and cluster tests also need `KEYFOLD_TEST_REPLICA=1` and
-`KEYFOLD_TEST_CLUSTER_URL`, and the TLS tests `KEYFOLD_TEST_TLS_URL`,
+`KEYFOLD_TEST_CLUSTER_URL`, the socket test `KEYFOLD_TEST_UNIX_URL`, and the TLS tests `KEYFOLD_TEST_TLS_URL`,
 `KEYFOLD_TEST_MTLS_URL` and `KEYFOLD_TEST_TLS_DIR`, all of which
 `scripts/servers.sh` prints. A test whose server is not named skips
 itself; with `KEYFOLD_EXPECT_REACH=1`, which `scripts/matrix.sh` and CI
@@ -319,6 +319,18 @@ against a server with a private CA and one that demands a client
 certificate. On a cluster, `CLUSTER SHARDS` lists a node's plain and TLS
 port; a TLS profile takes the TLS one. The CLI has `--tls-ca`,
 `--tls-cert`, `--tls-key` and `--tls-insecure`.
+
+### Unix sockets
+
+A profile with a `socket` connects to that path; `unix://`,
+`redis+unix://` and `valkey+unix://` URLs (with `?db=`) make one in the
+CLI and in quick connect. The path doubles as the node's address
+(`NodeAddr` with port 0, which prints as the path alone), so the router,
+the scan plan and the node list need no second kind of address. Only the
+profile's own node is the socket: a replica or a cluster node the server
+announces is a TCP address and is reached as one. TLS and an SSH tunnel
+are refused together with a socket, in the editor, on save and at connect.
+A URL profile's index folder is the path with its separators replaced.
 
 ### SSH tunnels
 

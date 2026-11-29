@@ -90,6 +90,7 @@ export const storedProfile = (over: Partial<StoredProfile> = {}): StoredProfile 
   name: "Cache",
   host: "cache.internal",
   port: 6379,
+  socket: null,
   db: 0,
   username: null,
   tls: false,

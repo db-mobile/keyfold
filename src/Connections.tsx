@@ -166,7 +166,7 @@ function Editor(props: EditorProps) {
         <div class="form-row">
           <label class="form-group grow">
             <span class="form-label">Fill from a URL</span>
-            <input class="entry monospace" value={m.url()} onInput={(e) => m.setUrl(e.currentTarget.value)} placeholder="redis://user:password@host:6379/0" title="redis://, rediss:// and valkey:// URLs" spellcheck={false} />
+            <input class="entry monospace" value={m.url()} onInput={(e) => m.setUrl(e.currentTarget.value)} placeholder="redis://user:password@host:6379/0" title="redis://, rediss:// and valkey:// URLs, or unix:// with the path of a socket" spellcheck={false} />
           </label>
           <button class="button" type="button" onClick={m.fill} disabled={!m.canFill()}>
             Fill
@@ -177,14 +177,29 @@ function Editor(props: EditorProps) {
           <input class="entry" ref={m.focusLater} value={m.d().name} onInput={(e) => m.setName(e.currentTarget.value)} spellcheck={false} />
         </label>
         <div class="form-row">
-          <label class="form-group grow">
-            <span class="form-label">Host</span>
-            <input class="entry monospace" value={m.d().host} onInput={(e) => m.setHost(e.currentTarget.value)} spellcheck={false} />
+          <label class="form-group">
+            <span class="form-label">Connect over</span>
+            <Select value={m.over()} onChange={(e) => m.setOver(e.currentTarget.value)}>
+              <option value="tcp">TCP</option>
+              <option value="socket">A Unix socket</option>
+            </Select>
           </label>
-          <label class="form-group narrow">
-            <span class="form-label">Port</span>
-            <input class="entry monospace" type="number" min="1" max="65535" value={m.d().port} onInput={(e) => m.setPort(e.currentTarget.value)} />
-          </label>
+          <Show when={m.overTcp()}>
+            <label class="form-group grow">
+              <span class="form-label">Host</span>
+              <input class="entry monospace" value={m.d().host} onInput={(e) => m.setHost(e.currentTarget.value)} spellcheck={false} />
+            </label>
+            <label class="form-group narrow">
+              <span class="form-label">Port</span>
+              <input class="entry monospace" type="number" min="1" max="65535" value={m.d().port} onInput={(e) => m.setPort(e.currentTarget.value)} />
+            </label>
+          </Show>
+          <Show when={m.overSocket()}>
+            <label class="form-group grow">
+              <span class="form-label">Socket</span>
+              <input class="entry monospace" value={m.d().socket ?? ""} onInput={(e) => m.setSocket(e.currentTarget.value)} placeholder="/run/valkey/valkey.sock" spellcheck={false} />
+            </label>
+          </Show>
           <label class="form-group narrow" title="The database a connect opens; the header bar switches from there">
             <span class="form-label">Database</span>
             <input class="entry monospace" type="number" min="0" value={m.d().db} onInput={(e) => m.setDb(e.currentTarget.value)} />
@@ -213,12 +228,12 @@ function Editor(props: EditorProps) {
           </label>
         </Show>
         <div class="boxed-list">
-          <label class="row">
+          <label class="row" classList={{ disabled: m.overSocket() }}>
             <div class="row-content">
               <span class="title">TLS</span>
             </div>
             <div class="suffix">
-              <input type="checkbox" class="switch" role="switch" checked={m.d().tls} onChange={(e) => m.setTls(e.currentTarget.checked)} />
+              <input type="checkbox" class="switch" role="switch" checked={m.d().tls} disabled={m.overSocket()} onChange={(e) => m.setTls(e.currentTarget.checked)} />
             </div>
           </label>
           {/* always present, so switching TLS does not resize the dialog */}
@@ -257,13 +272,13 @@ function Editor(props: EditorProps) {
           </div>
         </fieldset>
         <div class="boxed-list">
-          <label class="row">
+          <label class="row" classList={{ disabled: m.overSocket() }}>
             <div class="row-content">
               <span class="title">SSH tunnel</span>
               <span class="subtitle">Reach the server, and every node it announces, through a bastion host</span>
             </div>
             <div class="suffix">
-              <input type="checkbox" class="switch" role="switch" checked={m.sshOn()} onChange={(e) => m.setSshOn(e.currentTarget.checked)} />
+              <input type="checkbox" class="switch" role="switch" checked={m.sshOn()} disabled={m.overSocket()} onChange={(e) => m.setSshOn(e.currentTarget.checked)} />
             </div>
           </label>
         </div>

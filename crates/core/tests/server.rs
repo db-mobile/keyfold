@@ -1675,3 +1675,43 @@ async fn databases_are_listed_and_switchable() {
     let beyond = ConnectionManager::new(manager.profile().with_db(i64::from(dbs.count)));
     assert!(beyond.connect().await.is_err());
 }
+
+/// The primary's Unix socket (`KEYFOLD_TEST_UNIX_URL`): the same server as
+/// `KEYFOLD_TEST_URL`, so a key written over TCP is read over the socket,
+/// and the replica the server announces is still reached over TCP.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_unix_socket_reaches_the_server_and_its_replica() {
+    use keyfold_core::scan::{ScanProfile, targets};
+    use keyfold_core::{Role, ScanTarget};
+    let Some((url, _guard)) = test_url().await else { return };
+    let Some(socket_url) = std::env::var("KEYFOLD_TEST_UNIX_URL").ok().filter(|u| !u.is_empty()) else {
+        testing::skip("KEYFOLD_TEST_UNIX_URL is not set");
+        return;
+    };
+    let (_tcp_manager, mut tcp) = connect(&url).await;
+    tcp.raw(&testing::flushdb()).await.unwrap();
+    tcp.raw(&testing::set(b"over:tcp", b"1")).await.unwrap();
+
+    let profile = Profile::from_url(&socket_url).unwrap();
+    assert_eq!(profile.db, 15);
+    let manager = ConnectionManager::new(profile.clone());
+    let mut conn = manager.connect().await.expect("connect over the socket");
+    let caps = capability::probe(&mut conn, profile.db).await.unwrap();
+    assert_eq!(caps.dbsize, Some(1));
+    assert_eq!(conn.addr(), &profile.addr());
+
+    if std::env::var("KEYFOLD_TEST_REPLICA").ok().as_deref() == Some("1") {
+        let plan = targets(&manager, &caps, None, ScanTarget::Replica, ScanProfile::Normal)
+            .await
+            .unwrap();
+        assert_eq!(plan.nodes[0].role, Role::Replica);
+        assert_ne!(plan.nodes[0].conn.addr().port, 0, "the replica is a TCP address");
+    }
+
+    // TLS and a tunnel make no sense for a file on this machine
+    let mut tls = profile.clone();
+    tls.tls = true;
+    let e = ConnectionManager::new(tls).connect().await.unwrap_err();
+    assert!(matches!(e, keyfold_core::Error::Config(_)), "{e}");
+}

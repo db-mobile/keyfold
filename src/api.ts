@@ -125,6 +125,8 @@ export interface ProfileInput {
   name: string;
   host: string;
   port: number;
+  /// The path of a Unix socket to connect to instead of host and port.
+  socket: string | null;
   /// The database a connect opens.
   db: number;
   username: string | null;
@@ -158,6 +160,7 @@ export interface UrlParts {
   name: string;
   host: string;
   port: number;
+  socket: string | null;
   db: number;
   username: string | null;
   password: string | null;

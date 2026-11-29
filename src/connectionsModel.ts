@@ -31,6 +31,7 @@ const blank = (): Draft => ({
   name: "",
   host: "127.0.0.1",
   port: 6379,
+  socket: null,
   db: 0,
   username: null,
   tls: false,
@@ -143,7 +144,7 @@ export function createConnectionsModel(props: ConnectionsProps) {
       if (thenConnect) await connect(saved);
     },
     where: (p: StoredProfile) =>
-      `${p.username ? `${p.username}@` : ""}${p.host}:${p.port}/${p.db}${p.tls ? ", TLS" : ""}${p.ssh ? `, via ${p.ssh.user}@${p.ssh.host}` : ""}`,
+      `${p.username ? `${p.username}@` : ""}${p.socket ?? `${p.host}:${p.port}`}/${p.db}${p.tls ? ", TLS" : ""}${p.ssh ? `, via ${p.ssh.user}@${p.ssh.host}` : ""}`,
     indexLabel: (p: StoredProfile) => (p.indexBytes ? `Index ${fmtBytes(p.indexBytes)}` : "No index"),
   };
 }
@@ -169,7 +170,9 @@ export function createEditorModel(props: EditorProps) {
     setError(null);
     try {
       const u = await api.profileFromUrl(url());
-      set({ host: u.host, port: u.port, db: u.db, username: u.username, tls: u.tls, tlsInsecure: u.tlsInsecure, name: d().name || u.name });
+      if (u.socket !== null) set({ socket: u.socket, tls: false, tlsInsecure: false, ssh: null });
+      else set({ host: u.host, port: u.port, socket: null, tls: u.tls, tlsInsecure: u.tlsInsecure });
+      set({ db: u.db, username: u.username, name: d().name || u.name });
       if (u.password) {
         setPassword(u.password);
         setForget(false);
@@ -182,6 +185,10 @@ export function createEditorModel(props: EditorProps) {
 
   const save = async (thenConnect: boolean) => {
     setError(null);
+    if (d().socket !== null && d().socket!.trim() === "") {
+      setError("Enter the path of the socket.");
+      return;
+    }
     setBusy(true);
     try {
       const { passwordSaved: _saved, sshSecretSaved: _sshSaved, ...input } = d();
@@ -210,6 +217,12 @@ export function createEditorModel(props: EditorProps) {
     canForget: () => d().passwordSaved && password() === "",
     passwordHint: () => (d().passwordSaved ? "Unchanged, in the OS keychain" : "None"),
     tlsInsecure: () => d().tls && d().tlsInsecure,
+    // a socket is a file on this machine: TLS and the tunnel are off and locked
+    over: () => (d().socket !== null ? "socket" : "tcp"),
+    overSocket: () => d().socket !== null,
+    overTcp: () => d().socket === null,
+    setOver: (over: string) => set(over === "socket" ? { socket: "", tls: false, tlsInsecure: false, ssh: null } : { socket: null }),
+    setSocket: (socket: string) => set({ socket }),
     ephemeral: () => (d().ephemeralIndex === null ? "" : d().ephemeralIndex ? "on" : "off"),
     scanProfile: () => d().scanProfile ?? "",
     indexMode: () => d().indexMode ?? "",

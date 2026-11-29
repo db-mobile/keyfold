@@ -140,7 +140,10 @@ that left it open and what it would take.
 
 - Screenshots of the headless app fail on this desktop (X `get_image`);
   smokes rely on the backend log.
-- Sentinel, Unix sockets (`Profile::from_url` refuses them).
+- Sentinel.
+- Unix sockets are built since 2026-11-29. Still open: a socket on the far
+  side of an SSH tunnel (russh has `direct-streamlocal`; the tunnel's
+  resolver hook only covers TCP).
 - TLS takes a CA file and a client certificate since 2026-11-29. Still
   open: a server name that differs from the host connected to (the client
   crate has no override), an encrypted client key, and a cluster whose
