@@ -182,11 +182,12 @@ that left it open and what it would take.
   hops again, and asks their questions again.
 - macOS and Windows builds are set up since 2026-11-30, as Resonance has
   them: a universal `.dmg`, NSIS installers for x64 and arm64, and a CI job
-  that compiles the shell on both systems. **None of it has run yet**: no
-  cross toolchain on the development machine, and nothing was pushed. The
-  first proof is the release workflow's manual run (`workflow_dispatch`),
-  which builds every platform and releases nothing. Expect fixes after it:
-  code that only those compilers see, and `-D warnings` on top.
+  that compiles the shell on both systems. The compile job passed on both
+  at its first run (2026-11-30). **The release jobs have not run yet**: the
+  universal binary, the arm64 cross-compile and the bundling into `.dmg`
+  and NSIS installers are first exercised by the 0.3.0 tag, or before it
+  by the workflow's manual run (`workflow_dispatch`), which builds every
+  platform and releases nothing.
 - Still open for those systems: code signing and notarisation (Resonance
   has none either); tests and the smoke run are Linux only; a packaged CLI;
   on Windows no SSH agent, no user-only file permissions and no Unix

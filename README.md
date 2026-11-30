@@ -19,7 +19,7 @@ It indexes the keyspace once, then shows you its structure instead of an endless
 </div>
 
 > [!NOTE]
-> Keyfold is in early development (0.1.0). Packages exist for Linux. The release workflow also builds a macOS disk image and Windows installers, but no release has carried them yet and they have not been run on those systems; until then you [build it from source](#build-from-source) there.
+> Keyfold is in early development (0.3.0). 0.3.0 is the first release built for macOS and Windows as well as Linux; the macOS and Windows packages have not been tested on those systems yet.
 
 ## Why Keyfold?
 
@@ -133,7 +133,7 @@ chmod +x keyfold_<version>_amd64.AppImage          # any other distribution
 
 ### macOS and Windows
 
-From the release after 0.2.0 on, a release is meant to carry these too:
+From 0.3.0 on, a release carries these too:
 
 - **macOS:** `keyfold_<version>_universal.dmg`, one build for Intel and Apple silicon. It is not signed with an Apple certificate, so on first start right-click the app in Applications and choose Open, or run `xattr -d com.apple.quarantine /Applications/Keyfold.app`.
 - **Windows:** `keyfold_<version>_x64-setup.exe` and `keyfold_<version>_arm64-setup.exe`, installed for the current user. The installers are not signed: when SmartScreen stops one, choose "More info" and then "Run anyway".
@@ -212,7 +212,7 @@ Keyfold detects capabilities by probing the server rather than by version number
 ## Roadmap
 
 - [x] Packaged releases for Linux (Debian package and AppImage, amd64 and arm64)
-- [ ] Packaged releases for macOS and Windows (the workflow is in place; the first build is pending)
+- [x] Packaged releases for macOS and Windows (unsigned, and untested on those systems so far)
 - [ ] Viewers for module types (JSON, time series, probabilistic types, vector sets)
 - [ ] Folding for ids with a common prefix or suffix (`sess_a1b2…`, `ORD-2024-00001`)
 - [ ] Fold rules and renamed levels saved per connection
