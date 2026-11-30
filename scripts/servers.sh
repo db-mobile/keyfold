@@ -47,7 +47,6 @@ env_lines() {
   echo "KEYFOLD_TEST_REPLICA=1"
   echo "KEYFOLD_TEST_CLUSTER_URL=redis://127.0.0.1:${CLUSTER_BASE}/0"
   echo "KEYFOLD_TEST_UNIX_URL=unix://${SOCK_DIR}/primary.sock?db=15"
-  # the first address has no listener: a dead sentinel must be skipped
   echo "KEYFOLD_TEST_SENTINELS=127.0.0.1:1,127.0.0.1:${SENTINEL_BASE},127.0.0.1:$((SENTINEL_BASE + 1)),127.0.0.1:$((SENTINEL_BASE + 2))"
   echo "KEYFOLD_TEST_SENTINEL_MASTER=keyfold"
   echo "KEYFOLD_TEST_SENTINEL_PASSWORD=keyfold-sentinel"
@@ -80,6 +79,7 @@ wait_pong() {
     sleep 0.2
   done
   echo "server $name:$port did not answer" >&2
+  docker logs "$name" 2>&1 | tail -n 20 >&2 || true
   return 1
 }
 
@@ -196,7 +196,6 @@ start() {
   stop
   start_tls "$image"
   start_sentinel "$image"
-  # the primary also listens on a socket in a directory of this checkout
   mkdir -p "$SOCK_DIR"
   docker run -d --rm --name keyfold-srv-primary --network host -v "$SOCK_DIR:/sock" "$image" \
     sh -c 'exec $(command -v valkey-server || command -v redis-server) --port '"$PORT"' --bind 127.0.0.1 --save "" --appendonly no \
@@ -204,15 +203,15 @@ start() {
   docker run -d --rm --name keyfold-srv-replica --network host "$image" \
     sh -c 'exec $(command -v valkey-server || command -v redis-server) --port '"$REPLICA_PORT"' --bind 127.0.0.1 --save "" --appendonly no \
       --replicaof 127.0.0.1 '"$PORT"' --replica-announce-ip 127.0.0.1 --replica-announce-port '"$REPLICA_PORT" >/dev/null
-  # one container, six processes, then the cluster is formed with the cli
   docker run -d --rm --name keyfold-srv-cluster --network host "$image" sh -c '
     srv=$(command -v valkey-server || command -v redis-server)
     cli=$(command -v valkey-cli || command -v redis-cli)
     nodes=""
     for i in $(seq 0 '"$((CLUSTER_NODES - 1))"'); do
       p=$(('"$CLUSTER_BASE"' + i))
-      $srv --port $p --bind 127.0.0.1 --cluster-enabled yes --cluster-config-file nodes-$p.conf \
-        --cluster-announce-ip 127.0.0.1 --cluster-node-timeout 2000 --save "" --appendonly no --daemonize yes --logfile node-$p.log
+      node="--port $p --bind 127.0.0.1 --cluster-enabled yes --cluster-config-file nodes-$p.conf \
+        --cluster-announce-ip 127.0.0.1 --cluster-node-timeout 2000 --save \"\" --appendonly no --daemonize yes --logfile node-$p.log"
+      eval $srv $node --cluster-bus-port-protected-mode no 2>/dev/null || eval $srv $node
       nodes="$nodes 127.0.0.1:$p"
     done
     sleep 1
@@ -224,7 +223,6 @@ start() {
   wait_pong keyfold-srv-cluster "$CLUSTER_BASE"
   wait_tls
   wait_sentinel
-  # the replica must have synced, and the cluster must have converged
   for _ in $(seq 1 100); do
     if docker exec keyfold-srv-primary sh -c "command -v valkey-cli >/dev/null && valkey-cli -p $PORT info replication || redis-cli -p $PORT info replication" 2>/dev/null | grep -q "state=online"; then
       break

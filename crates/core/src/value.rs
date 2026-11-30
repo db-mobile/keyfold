@@ -118,7 +118,6 @@ pub async fn page(conn: &mut Conn, key: &[u8], key_type: &str, cursor: Cursor, l
         ("set", c) => scan_page(conn, commands::sscan(key, scan_cursor(c)?, filter, limit), false).await,
         ("zset", Cursor::Rank(r)) => {
             let v = conn.raw(&commands::zrange(key, r, r + limit as i64 - 1)).await?;
-            // RESP2 answers a flat member/score list, RESP3 an array of pairs
             let Value::Array(items) = v else {
                 return Err(Error::reply("ZRANGE", "expected an array"));
             };
@@ -357,7 +356,6 @@ pub fn detect(preview: &[u8], complete: bool) -> Kind {
         && !complete
         && valid
     {
-        // a text value cut mid-character by the preview boundary
         return if matches!(first, Some(b'{') | Some(b'[')) {
             Kind::Json
         } else {
@@ -425,7 +423,7 @@ mod tests {
         assert_eq!(detect(&[0x82, 0xa1, b'a', 0x01], true), Kind::Msgpack);
         assert_eq!(detect(&[0x00, 0x01, 0x02, 0xff], true), Kind::Binary);
         let mut cut = "héllo wö".as_bytes().to_vec();
-        cut.truncate(cut.len() - 1); // cuts the two-byte ö in half
+        cut.truncate(cut.len() - 1);
         assert_eq!(detect(&cut, false), Kind::Text);
         assert_eq!(detect(&cut, true), Kind::Binary);
     }

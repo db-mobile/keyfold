@@ -72,7 +72,6 @@ pub async fn keys_page(sessions: State<'_, Sessions>, id: u32, pattern: Option<S
     let page = match pager.next_page(&opts).await {
         Ok(p) => p,
         Err(e) => {
-            // the connections of the walk may be gone: the next call starts over
             *slot = None;
             return Err(e.to_string());
         }

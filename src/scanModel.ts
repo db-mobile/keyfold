@@ -41,7 +41,6 @@ export function createScanModel(
       if (p?.job === "sample") return "Sampling keys";
       const sub = what(p);
       if (sub) {
-        // a subtree scan only sees its matches: the share walked is an estimate
         return `Scanning ${sub}, ${f === null ? `${fmtCount(p?.scanned ?? 0)} keys` : `about ${(f * 100).toFixed(0)} % walked`}${queued()}`;
       }
       const idx = conn().index;
@@ -161,7 +160,6 @@ export function createScanModel(
     resume: () => api.scanResume(conn().id),
     scanPrimary: () => setOptions(conn().scanProfile, "primary").then(rescan),
 
-    // what the footer shows
     hasIndex: () => !noIndex(),
     canPause: () => phase() === "scanning" || phase() === "starting",
     isPaused: () => phase() === "paused",
@@ -174,7 +172,6 @@ export function createScanModel(
     barWidth: () => `${(fraction() ?? 0.02) * 100}%`,
     barNow: () => Math.round((fraction() ?? 0) * 100),
 
-    // options
     modeValue: () => (conn().indexModeAuto ? "" : mode()),
     modeBusy,
     setMode: (value: string) => void setMode(value),

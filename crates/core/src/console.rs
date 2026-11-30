@@ -28,8 +28,6 @@ use crate::meta;
 use crate::mutate::Outcome;
 use crate::route::{Hop, Router};
 
-// ---- the typed line ------------------------------------------------------------
-
 /// Split a typed line into arguments like `redis-cli`: separated by
 /// whitespace; `"..."` with the escapes `\n \r \t \b \a \\ \"` and `\xHH`;
 /// `'...'` taken literally except `\'`. A quote that is not closed, or a
@@ -69,7 +67,6 @@ pub fn split_line(line: &str) -> Result<Vec<Vec<u8>>> {
                                         arg.push(hi << 4 | lo);
                                         i += 2;
                                     }
-                                    // like redis-cli: not an escape, the letter itself
                                     _ => arg.push(b'x'),
                                 },
                                 b'n' => arg.push(b'\n'),
@@ -117,8 +114,6 @@ pub fn split_line(line: &str) -> Result<Vec<Vec<u8>>> {
         args.push(arg);
     }
 }
-
-// ---- what a command is ---------------------------------------------------------
 
 /// What the server says about a command (`COMMAND INFO`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -356,8 +351,6 @@ pub fn classify(args: &[Vec<u8>], info: Option<&CommandInfo>, prod: bool) -> Ver
     }
 
     let harmless = HARMLESS_ADMIN.contains(&full.as_str()) || HARMLESS_ADMIN.contains(&name.as_str());
-    // a script can write whatever its command's flags say; the server marks
-    // the read-only variants (EVAL_RO, FCALL_RO) as such
     let script = SCRIPT_RUNNERS.contains(&name.as_str()) || info.is_some_and(|i| i.has("script_runner"));
     let (writes_keys, admin, dangerous) = match info {
         Some(i) => (
@@ -365,7 +358,6 @@ pub fn classify(args: &[Vec<u8>], info: Option<&CommandInfo>, prod: bool) -> Ver
             i.has("admin") && !harmless,
             i.in_category("@dangerous") && !harmless,
         ),
-        // not described: assume the worst that still lets it run
         None => (!harmless, false, false),
     };
     let mutating = writes_keys || admin;
@@ -391,8 +383,6 @@ pub fn classify(args: &[Vec<u8>], info: Option<&CommandInfo>, prod: bool) -> Ver
         writes_keys,
     }
 }
-
-// ---- running it ----------------------------------------------------------------
 
 /// What came of a command.
 #[derive(Debug)]
@@ -448,7 +438,6 @@ impl Console {
                     }
                 }
                 Ok(_) => {}
-                // denied, or a server without COMMAND INFO: classify by name alone
                 Err(Error::Denied { .. }) | Err(Error::Server { .. }) => self.undescribed = true,
                 Err(e) => return Err(e),
             }
@@ -478,7 +467,6 @@ impl Console {
                     .collect(),
             )),
             Ok(_) => Ok(Some(Vec::new())),
-            // "The command has no key arguments", wrong arity, an unknown command
             Err(Error::Server { .. }) => Ok(Some(Vec::new())),
             Err(Error::Denied { .. }) => Ok(None),
             Err(e) => Err(e),
@@ -532,7 +520,6 @@ impl Console {
         } else {
             match keys {
                 Some(keys) if !keys.is_empty() => Effect::Keys(keys),
-                // a script without declared keys, SWAPDB, a write the server would not explain
                 _ if reply.is_ok() => Effect::Unknown,
                 _ => Effect::None,
             }
@@ -563,8 +550,6 @@ pub async fn reconcile(router: &mut Router, keys: &[Vec<u8>]) -> Result<Vec<Outc
         })
         .collect())
 }
-
-// ---- the reply as lines --------------------------------------------------------
 
 /// How much of a reply is turned into lines.
 #[derive(Debug, Clone, Copy)]
@@ -637,7 +622,6 @@ impl Renderer<'_> {
         } else {
             String::new()
         };
-        // text of several lines (INFO, CLUSTER NODES, a script) reads better as lines
         match std::str::from_utf8(shown) {
             Ok(text) if text.trim_end().contains('\n') && !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) => {
                 let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
@@ -729,7 +713,6 @@ impl Renderer<'_> {
                     out
                 }
             }
-            // the enum is open: a kind of reply this build does not know
             other => vec![format!("{other:?}")],
         };
         self.budget = self.budget.saturating_sub(match v {
@@ -793,9 +776,7 @@ mod tests {
             ok(r#"SET "bin:\xff\x00\x41" "\n\r\t\b\a\\\q""#),
             vec![b"SET".to_vec(), b"bin:\xff\x00A".to_vec(), b"\n\r\t\x08\x07\\q".to_vec()]
         );
-        // not hex: the letter itself, as redis-cli does
         assert_eq!(ok(r#""\xzz""#), vec![b"xzz".to_vec()]);
-        // text outside ASCII passes through as its bytes
         assert_eq!(ok("GET käse"), vec![b"GET".to_vec(), "käse".as_bytes().to_vec()]);
         for bad in [r#"GET "open"#, "GET 'open", r#"GET "a"b"#, "GET 'a'b", r#"GET "a\"#] {
             assert!(split_line(bad).is_err(), "{bad}");
@@ -830,14 +811,11 @@ mod tests {
         assert_eq!((v.action, v.mutating), (Action::Run, false));
         let v = run(&["set", "k", "v"], Some(&set), false);
         assert_eq!((v.action.clone(), v.mutating, v.writes_keys), (Action::Run, true, true));
-        // prod confirms what is not known to be read-only
         assert_eq!(run(&["SET", "k", "v"], Some(&set), true).action, Action::Confirm(Confirm::Write));
         assert_eq!(run(&["FOO.BAR", "k"], None, true).action, Action::Confirm(Confirm::Write));
         assert!(run(&["FOO.BAR", "k"], None, false).writes_keys);
-        // a script may write without the write flag
         let eval = info("eval", &["noscript", "stale", "may_replicate"], &["@slow", "@scripting"]);
         assert!(run(&["EVAL", "return 1", "0"], Some(&eval), false).writes_keys);
-        // newer servers flag the runner instead, and mark the read-only variants
         let eval = info("eval", &["noscript", "stale", "script_runner"], &["@slow", "@scripting"]);
         assert!(run(&["EVAL", "return 1", "0"], Some(&eval), false).writes_keys);
         let fcall = info("fcall", &["noscript", "stale"], &["@slow", "@scripting"]);
@@ -849,7 +827,6 @@ mod tests {
         );
         assert!(!run(&["EVAL_RO", "return 1", "0"], Some(&eval_ro), true).mutating);
 
-        // refused whatever the server says, with the reason
         for line in [
             vec!["SELECT", "1"],
             vec!["multi"],
@@ -877,7 +854,6 @@ mod tests {
         assert_eq!(run(&["CLIENT", "LIST"], None, true).action, Action::Run);
         assert!(matches!(run(&[], None, false).action, Action::Refuse(_)));
 
-        // typed confirmation on every tag
         let flushdb = info("flushdb", &["write"], &["@keyspace", "@write", "@slow", "@dangerous"]);
         for (line, i) in [
             (vec!["FLUSHDB"], Some(&flushdb)),
@@ -889,7 +865,6 @@ mod tests {
                 "{line:?}"
             );
         }
-        // KEYS, and what the server calls dangerous and can change something
         let keys = info("keys", &["readonly"], &["@keyspace", "@read", "@slow", "@dangerous"]);
         assert!(matches!(
             run(&["KEYS", "*"], Some(&keys), false).action,
@@ -905,7 +880,6 @@ mod tests {
             matches!(v.action, Action::Confirm(Confirm::Danger(_))) && v.mutating && !v.writes_keys,
             "{v:?}"
         );
-        // dangerous for what it reveals only: runs, also on prod
         let config_get = info(
             "config|get",
             &["admin", "noscript", "loading", "stale"],
@@ -943,7 +917,6 @@ mod tests {
         ]);
         assert!(parse_command_info(&resp3).unwrap().has("readonly"));
         assert_eq!(parse_command_info(&Value::Nil), None);
-        // an old server without categories
         assert!(
             parse_command_info(&Value::Array(vec![b("x"), Value::Int(1)]))
                 .unwrap()
@@ -976,7 +949,6 @@ mod tests {
             text(&nested),
             "1) \"a\"\n2) 1) (integer) 1\n   2) (nil)\n3) 1# \"k\" => \"v\"\n   2# \"n\" => 1) \"x\"\n             2) \"y\"\n4) 1~ \"m\""
         );
-        // wide numbering stays aligned
         let twelve = Value::Array((0..12).map(Value::Int).collect());
         let lines = render(&twelve, &Limits::default()).lines;
         assert_eq!((lines[0].as_str(), lines[11].as_str()), (" 1) (integer) 0", "12) (integer) 11"));
@@ -995,13 +967,11 @@ mod tests {
         let r = render(&Value::BulkString(b"abcdefgh".to_vec()), &limits);
         assert_eq!(r.lines, ["\"abcd\" … (8 bytes in all)"]);
         assert!(r.truncated);
-        // many short levels: the line budget ends it
         let deep = Value::Array((0..3).map(|_| Value::Array((0..3).map(Value::Int).collect())).collect());
         let r = render(&deep, &limits);
         assert!(r.truncated && r.lines.len() <= 6, "{:?}", r.lines);
         let whole = render(&Value::Array((0..3).map(Value::Int).collect()), &limits);
         assert!(!whole.truncated);
-        // a million elements cost a page, not a million lines
         let big = Value::Array(vec![Value::Int(1); 1_000_000]);
         let r = render(&big, &Limits::default());
         assert_eq!(r.lines.len(), 201);

@@ -319,7 +319,6 @@ mod tests {
         let d = decide(1000, &counts(500, 450, 50), None, &t, None);
         let classes: Vec<FoldClass> = d.folds.iter().map(|f| f.class).collect();
         assert_eq!(classes, vec![FoldClass::Numeric, FoldClass::Hex]);
-        // a class under fold_at members is not its own fold
         let d = decide(1000, &counts(910, 60, 30), None, &t, None);
         assert_eq!(d.folds.len(), 1);
         assert_eq!(d.folds[0].class, FoldClass::Numeric);

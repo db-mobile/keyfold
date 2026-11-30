@@ -33,6 +33,7 @@ import { ask, confirmWrite } from "./dialogModel";
 import { isBinary, keyId, textKey } from "./keyRef";
 import { VALUE_ROW } from "./ui/density";
 import { toast } from "./ui/toastModel";
+import { appendScanned } from "./valuePage";
 
 const ROW = VALUE_ROW;
 /// Strings up to this size are edited in place; larger ones are read-only.
@@ -93,7 +94,9 @@ export function createValuePanelModel(props: ValuePanelProps) {
       if (first && i.viewer === "list") c = { kind: "rank", value: 0 };
       const page = await api.valuePage(props.conn.id, key, i.keyType, c, filter() || null);
       if (gen !== generation) return;
-      setEntries(first ? page.entries : [...entries(), ...page.entries]);
+      const scanned = (i.viewer === "hash" || i.viewer === "set" || i.viewer === "zset") && c?.kind !== "rank";
+      const loaded = first ? [] : entries();
+      setEntries(scanned ? appendScanned(loaded, page.entries) : [...loaded, ...page.entries]);
       paged = !first;
       setDone(page.done);
       if (!page.done) {
@@ -163,8 +166,6 @@ export function createValuePanelModel(props: ValuePanelProps) {
     }
   };
 
-  // The key's identity as one string. A memo compares by value, so a connection object replaced by a
-  // status refresh, or the same key selected again, does not reload (and so does not close an editor).
   const identity = createMemo(() => `${props.conn.id} ${props.selected ? keyId(props.selected) : ""}`);
   createEffect(
     on(identity, () => {
@@ -204,7 +205,6 @@ export function createValuePanelModel(props: ValuePanelProps) {
     }
   };
 
-  // Live events for the open key, followed at most every two seconds; the last one is never dropped.
   let followTimer: ReturnType<typeof setTimeout> | undefined;
   const onValueChanged = (session: number) => {
     if (session !== props.conn.id || followTimer !== undefined) return;
@@ -227,7 +227,6 @@ export function createValuePanelModel(props: ValuePanelProps) {
     });
   });
 
-  // Filter or order changed: start over.
   createEffect(
     on([filter, byRank], (_v, prev) => {
       if (prev === undefined || !info() || info()!.viewer === "string" || info()!.viewer === "raw") return;
@@ -269,7 +268,6 @@ export function createValuePanelModel(props: ValuePanelProps) {
     const i = info();
     setFieldA("");
     setFieldB("");
-    // an escaped name is not something to type: a binary key starts empty
     if (e.kind === "rename") setFieldA(props.selected && !isBinary(props.selected) ? props.selected.text : "");
     if (e.kind === "ttl") setFieldA(i?.ttl !== null && i?.ttl !== undefined ? String(i.ttl) : "");
     if (e.kind === "string") setFieldA(text() ?? "");
@@ -417,7 +415,6 @@ export function createValuePanelModel(props: ValuePanelProps) {
     overscan: 10,
   });
 
-  // The "more" row scrolled into view loads the next page.
   createEffect(() => {
     if (!settled() || loading()) return;
     const r = rows();
@@ -490,7 +487,6 @@ export function createValuePanelModel(props: ValuePanelProps) {
     setScrollEl: (el: HTMLDivElement) => (scrollEl = el),
     focusLater: (el: HTMLElement) => setTimeout(() => el.focus()),
 
-    // header
     keyText: () => props.selected?.text ?? "",
     keyBinary: () => isBinary(props.selected),
     renameHint: () => (isBinary(props.selected) ? "A text name; the current name has bytes that cannot be typed" : ""),
@@ -504,7 +500,6 @@ export function createValuePanelModel(props: ValuePanelProps) {
     add: () => openEditor({ kind: "add" }),
     deleteKey,
 
-    // facts
     expiry: (i: KeyInfo) => (i.ttl === null ? "No expiry" : `Expires in ${fmtTtl(i.ttl)}`),
     hasMem: (i: KeyInfo) => i.mem !== null,
     mem: (i: KeyInfo) => fmtBytes(i.mem),
@@ -515,7 +510,6 @@ export function createValuePanelModel(props: ValuePanelProps) {
           ? "No viewer for this type"
           : `Showing ${fmtCount(entries().length)} of ${fmtCount(i.length ?? 0)} ${unit(i)}`,
 
-    // editor
     editorIs: (ed: Editor, kind: Editor["kind"]) => ed.kind === kind,
     onEditorKey,
     addLabel: () => (info()!.viewer === "hash" || info()!.viewer === "stream" ? "Field" : info()!.viewer === "list" ? "Item" : "Member"),
@@ -531,7 +525,6 @@ export function createValuePanelModel(props: ValuePanelProps) {
     save,
     saveLabel: () => (busy() ? "Saving…" : "Save"),
 
-    // tools
     filterable: () => info()?.exists && ["hash", "set", "zset"].includes(info()!.viewer),
     isZset: () => info()!.viewer === "zset",
     canLoadFull: () => info()?.viewer === "string" && !info()!.previewComplete && bytes().length < fullEnd(),
@@ -540,7 +533,6 @@ export function createValuePanelModel(props: ValuePanelProps) {
     capped: () => (info()!.length ?? 0) > MAX_FULL_BYTES,
     cap: () => fmtBytes(MAX_FULL_BYTES),
 
-    // rows
     innerStyle: () => ({ height: `${virtualizer.getTotalSize()}px` }),
     virtualItems: () => virtualizer.getVirtualItems(),
     rowAt: (item: VirtualItem) => rows()[item.index],

@@ -84,7 +84,6 @@ async fn raw_errors_are_classified() {
     bad.arg("notacursor");
     let err = conn.raw(&bad).await.unwrap_err();
     assert!(matches!(err, keyfold_core::Error::Server { .. }), "{err:?}");
-    // pipelines surface per-command errors in place
     let mut pipe = commands::pipeline();
     pipe.add_command(commands::dbsize());
     pipe.add_command(bad);
@@ -151,7 +150,6 @@ async fn rescan_prunes_deleted_keys_and_keeps_counts_exact() {
     let index = outcome.index;
     assert_eq!(index.key_count(), 4_000);
 
-    // delete all carts and add new events
     let carts: Vec<&[u8]> = keys.iter().filter(|k| k.ends_with(":cart")).map(|k| k.as_bytes()).collect();
     conn.raw(&testing::del(&carts)).await.unwrap();
     let mut pipe = commands::pipeline();
@@ -213,7 +211,6 @@ async fn stop_persists_cursor_and_resume_completes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("resume.sqlite");
     let index = Index::open(Location::File(path.clone()), &IndexOptions::default()).unwrap();
-    // small COUNT and a polite gap so there is time to stop midway
     let config = ScanConfig {
         tuning: scan::CountTuning {
             initial: 500,
@@ -234,7 +231,6 @@ async fn stop_persists_cursor_and_resume_completes() {
             break;
         }
     }
-    // paused: no new calls
     tokio::time::sleep(Duration::from_millis(100)).await;
     let calls_paused = progress.borrow().calls;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -257,7 +253,6 @@ async fn stop_persists_cursor_and_resume_completes() {
     assert_ne!(state.cursor, 0);
     drop(outcome);
 
-    // reopen the file and resume
     let index = Index::open(Location::File(path), &IndexOptions::default()).unwrap();
     assert_eq!(index.key_count(), partial_keys);
     let outcome = scan::start(manager.connect().await.unwrap(), index, ScanConfig::default())
@@ -273,8 +268,6 @@ async fn stop_persists_cursor_and_resume_completes() {
 
 #[tokio::test]
 async fn scan_without_dbsize_still_completes() {
-    // DBSIZE is read through the same path as everything else; here we only
-    // assert that an empty database yields a complete, empty generation.
     let Some((url, _guard)) = test_url().await else { return };
     let (manager, mut conn) = connect(&url).await;
     conn.raw(&testing::flushdb()).await.unwrap();
@@ -305,7 +298,6 @@ async fn subtree_scans_have_their_own_freshness() {
     fill(&mut conn, &keys).await;
     let count = |index: &Index, seg: &[u8]| index.node(b"", seg).unwrap().map(|n| n.count).unwrap_or(0);
 
-    // a sample: stops early, completes, covers nothing
     let index = Index::open(Location::Memory, &IndexOptions { cache_mb: 16, shards: 2 }).unwrap();
     let config = ScanConfig {
         sample: Some(300),
@@ -335,11 +327,9 @@ async fn subtree_scans_have_their_own_freshness() {
     );
     let sampled_orders = count(&index, b"order");
     assert!(sampled_orders > 0 && sampled_orders < 1000);
-    // a stale entry the sample could not know about
     let g = index.next_generation().unwrap();
     index.add(vec![b"user:gone:profile".to_vec(), b"order:gone".to_vec()], g).unwrap();
 
-    // the subtree: every key under user:, and the stale one goes
     let config = ScanConfig {
         subtree: Some(b"user:".to_vec()),
         ..ScanConfig::default()
@@ -365,7 +355,6 @@ async fn subtree_scans_have_their_own_freshness() {
     assert!(index.coverage(b"").unwrap().is_none());
     assert_eq!(index.scan_state().unwrap().status, ScanStatus::Idle);
 
-    // the server changes under user: and under order:; the subtree is scanned again
     let order = format!("order:{:032x}", 2);
     let gone: Vec<&[u8]> = vec![b"user:1:profile", b"user:1:cart", b"user:2:cart", order.as_bytes()];
     conn.raw(&testing::del(&gone)).await.unwrap();
@@ -380,7 +369,6 @@ async fn subtree_scans_have_their_own_freshness() {
     assert!(index.coverage(b"user:").unwrap().unwrap().generation > c.generation);
     assert_eq!(index.subtree_scans().unwrap().len(), 1);
 
-    // an interrupted full scan keeps its cursor through a subtree scan
     let config = ScanConfig {
         tuning: scan::CountTuning {
             initial: 50,
@@ -422,13 +410,11 @@ async fn subtree_scans_have_their_own_freshness() {
     let p = &out.progress;
     assert!(p.resumed && p.generation == full && p.phase == ScanPhase::Complete, "{p:?}");
     let index = out.index;
-    // the full scan pruned the stale order key and covers everything now
     assert_eq!(index.key_count(), dbsize(&mut conn).await);
     assert_eq!(count(&index, b"order"), 999);
     assert!(index.subtree_scans().unwrap().is_empty());
     assert!(index.coverage(b"order:").unwrap().unwrap().by.is_empty());
 
-    // a subtree scan needs a prefix and nothing else
     let bad = ScanConfig {
         subtree: Some(Vec::new()),
         ..ScanConfig::default()
@@ -462,7 +448,6 @@ async fn the_console_runs_typed_commands_and_the_index_follows() {
     let mut console = Console::new(Router::single(manager.clone(), manager.connect().await.unwrap()));
     let text = |v: &Value| console::render(v, &Limits::default()).lines.join("\n");
 
-    // a read: runs on any tag, changes nothing
     let args = console::split_line("GET user:1:profile").unwrap();
     let verdict = console.inspect(&args, true).await.unwrap();
     assert_eq!((&verdict.action, verdict.mutating), (&Action::Run, false));
@@ -470,7 +455,6 @@ async fn the_console_runs_typed_commands_and_the_index_follows() {
     assert_eq!(text(ran.reply.as_ref().unwrap()), "\"v\"");
     assert_eq!(ran.effect, Effect::None);
 
-    // a write with a name that is not UTF-8: asks on prod, and names its key
     let args = console::split_line(r#"HSET "c:\xff:h" f "two words" g 2"#).unwrap();
     assert_eq!(args[1], b"c:\xff:h");
     assert_eq!(console.inspect(&args, true).await.unwrap().action, Action::Confirm(Confirm::Write));
@@ -486,7 +470,6 @@ async fn the_console_runs_typed_commands_and_the_index_follows() {
     }
     assert_eq!(index.key_count(), 401);
 
-    // several keys in one command, one of them gone afterwards, one never there
     let args = console::split_line("DEL user:1:profile user:1:cart nothing:here").unwrap();
     let verdict = console.inspect(&args, false).await.unwrap();
     let ran = console.run(&args, None, &verdict).await.unwrap();
@@ -500,7 +483,6 @@ async fn the_console_runs_typed_commands_and_the_index_follows() {
         mutate::write_through(&mut index, &o).unwrap();
     }
     assert_eq!(index.key_count(), 399);
-    // a rename moves the index entry
     let args = console::split_line("RENAME user:2:cart moved:cart").unwrap();
     let verdict = console.inspect(&args, false).await.unwrap();
     let ran = console.run(&args, None, &verdict).await.unwrap();
@@ -514,13 +496,11 @@ async fn the_console_runs_typed_commands_and_the_index_follows() {
     assert!(names_matching(&index, "user:2:*") == vec!["user:2:profile"]);
     assert_eq!(index.key_count(), dbsize(&mut conn).await);
 
-    // the server's error is the reply; nothing is assumed to have changed wrongly
     let args = console::split_line("LPUSH user:3:profile x").unwrap();
     let verdict = console.inspect(&args, false).await.unwrap();
     let ran = console.run(&args, None, &verdict).await.unwrap();
     let err = ran.reply.as_ref().unwrap_err();
     assert!(console::render_error(err).starts_with("(error) WRONGTYPE"), "{err}");
-    // a reply in several shapes
     let args = console::split_line("HGETALL \"c:\\xff:h\"").unwrap();
     let verdict = console.inspect(&args, false).await.unwrap();
     let ran = console.run(&args, None, &verdict).await.unwrap();
@@ -532,7 +512,6 @@ async fn the_console_runs_typed_commands_and_the_index_follows() {
     let ran = console.run(&args, None, &verdict).await.unwrap();
     assert!(text(ran.reply.as_ref().unwrap()).lines().count() > 5);
 
-    // what the console does not run, and what it asks for
     for line in [
         "SELECT 1",
         "MULTI",
@@ -561,16 +540,13 @@ async fn the_console_runs_typed_commands_and_the_index_follows() {
     );
     let verdict = console.inspect(&ask("FLUSHDB"), false).await.unwrap();
     assert!(matches!(verdict.action, Action::Confirm(Confirm::Typed(_))));
-    // confirmed: it runs, and says the database is empty
     let ran = console.run(&ask("FLUSHDB"), None, &verdict).await.unwrap();
     assert_eq!(ran.effect, Effect::Flushed);
     assert_eq!(dbsize(&mut conn).await, 0);
-    // a script that names no keys may have changed anything
     let script = ask("EVAL \"return redis.call('SET', 'made:by:script', '1')\" 0");
     let verdict = console.inspect(&script, false).await.unwrap();
     assert!(verdict.writes_keys);
     assert_eq!(console.run(&script, None, &verdict).await.unwrap().effect, Effect::Unknown);
-    // the browser's connection was never part of any of it
     assert_eq!(dbsize(&mut conn).await, 1);
 }
 
@@ -598,7 +574,6 @@ async fn a_denied_unlink_falls_back_to_del_and_is_remembered() {
     let outcome = async {
         let mut c = manager.connect().await?;
         let caps = keyfold_core::capability::probe(&mut c, manager.profile().db).await?;
-        // COMMAND INFO describes UNLINK whoever asks: the probe cannot know
         assert!(caps.has("unlink"));
         let done = mutate::apply(&mut c, b"acl:a", &Op::Delete, caps.has("unlink")).await?;
         assert_eq!(done.removed, vec![b"acl:a".to_vec()]);
@@ -606,10 +581,8 @@ async fn a_denied_unlink_falls_back_to_del_and_is_remembered() {
         assert!(!caps.has("unlink"), "the denial reaches the capabilities");
         assert_eq!(caps.command("unlink"), keyfold_core::capability::CommandState::Denied);
         assert_eq!(manager.denials().list(), vec!["unlink".to_string()]);
-        // a second connection of the same session knows it too
         let c2 = manager.connect().await?;
         assert!(c2.denials().contains("unlink"));
-        // a key outside the user's pattern is refused, which is no verdict on the command
         let err = c.raw(&commands::ttl(b"other")).await.unwrap_err();
         assert!(err.is_denied(), "{err:?}");
         assert_eq!(err.denied_command(), None, "{err:?}");
@@ -659,17 +632,14 @@ async fn the_console_works_under_a_restricted_acl() {
     let manager = ConnectionManager::new(profile);
     let outcome = async {
         let mut console = Console::new(Router::single(manager.clone(), manager.connect().await?));
-        // COMMAND INFO is denied: read by name it is unknown, so it counts as a write
         let args = console::split_line("GET acl:k").unwrap();
         let verdict = console.inspect(&args, true).await?;
         assert_eq!(verdict.action, Action::Confirm(Confirm::Write), "{verdict:?}");
         let verdict = console.inspect(&args, false).await?;
         assert_eq!(verdict.action, Action::Run);
-        // COMMAND GETKEYS is denied too: it runs, and what it touched is unknown
         let ran = console.run(&args, None, &verdict).await?;
         assert!(matches!(ran.reply, Ok(Value::BulkString(ref b)) if b == b"v"), "{:?}", ran.reply);
         assert_eq!(ran.effect, Effect::Unknown);
-        // a command the ACL does not grant: the denial is the reply
         let args = console::split_line("SET acl:k w").unwrap();
         let verdict = console.inspect(&args, false).await?;
         let ran = console.run(&args, None, &verdict).await?;
@@ -677,7 +647,6 @@ async fn the_console_works_under_a_restricted_acl() {
         assert!(err.is_denied(), "{err:?}");
         assert!(console::render_error(&err).contains("NOPERM"));
         assert_eq!(ran.effect, Effect::None);
-        // refusals do not depend on the server's description
         let verdict = console.inspect(&console::split_line("SELECT 3").unwrap(), false).await?;
         assert!(matches!(verdict.action, Action::Refuse(_)));
         keyfold_core::Result::Ok(())
@@ -723,14 +692,11 @@ async fn pages_without_an_index_walk_every_key_once() {
     assert!(pages >= 15, "3000 keys in {pages} pages");
     assert!(pager.is_done());
     assert_eq!(pager.returned(), all.len() as u64);
-    // the database does not change during the walk, so nothing repeats
     assert_eq!(all.len(), 3000);
     assert_eq!(all.into_iter().collect::<HashSet<_>>(), expected);
-    // a finished walk stays finished
     let p = pager.next_page(&opts).await.unwrap();
     assert!(p.keys.is_empty() && p.done && p.calls == 0, "{p:?}");
 
-    // a pattern: only matches cross the wire, in pages of the same size
     let mut pager = Pager::new(node().await, Some(b"user:*:cart".to_vec()), None);
     let small = PageOptions { want: 100, ..opts };
     let mut carts = HashSet::new();
@@ -745,8 +711,6 @@ async fn pages_without_an_index_walk_every_key_once() {
     assert_eq!(carts.len(), 750);
     assert!(carts.iter().all(|k| k.ends_with(b":cart")));
 
-    // a page is bounded by calls: one call of COUNT 10 over 3000 keys
-    // cannot be the end, whatever it returned
     let mut pager = Pager::new(node().await, Some(b"event:2999".to_vec()), None);
     let tight = PageOptions {
         filter_count: 10,
@@ -765,7 +729,6 @@ async fn pages_without_an_index_walk_every_key_once() {
     assert_eq!(found, vec![b"event:2999".to_vec()]);
     assert_eq!(pager.calls(), pages);
 
-    // a type filter, and a walk over nothing
     let mut pager = Pager::new(node().await, None, Some("hash".into()));
     let mut none = 0;
     while !pager.is_done() {
@@ -851,12 +814,12 @@ async fn value_inspect_and_pages_cover_every_native_type() {
         let info = value::inspect(&mut conn, key.as_bytes()).await.unwrap();
         assert_eq!(info.key_type, ty, "{key}");
         assert_eq!(info.length, Some(450), "{key}");
-        // walk every page
         let mut cursor = Cursor::Start;
+        let mut seen = std::collections::HashSet::new();
         let mut total = 0;
         for _ in 0..100 {
             let p = value::page(&mut conn, key.as_bytes(), ty, cursor.clone(), 200, None).await.unwrap();
-            total += p.entries.len();
+            total += p.entries.iter().filter(|e| ty == "list" || seen.insert(e.field.clone())).count();
             if p.done {
                 break;
             }
@@ -868,7 +831,6 @@ async fn value_inspect_and_pages_cover_every_native_type() {
         }
         assert_eq!(total, 450, "{key}");
     }
-    // zset by rank carries scores; hash filter uses MATCH
     let ranked = value::page(&mut conn, b"v:zset", "zset", Cursor::Rank(0), 3, None).await.unwrap();
     assert_eq!(ranked.entries.len(), 3);
     assert_eq!(ranked.entries[0].score, Some(0.0));
@@ -937,11 +899,9 @@ async fn names_that_are_not_utf8_are_read_and_written_by_their_bytes() {
             .collect()
     };
     assert_eq!(under(&index, b"bin:"), vec![b.to_vec(), h.to_vec(), a.to_vec(), c.to_vec()]);
-    // the tree splits on the delimiter byte only; a node can be a key and a parent
     let node = index.node(b"bin:", b"\xff\xfe").unwrap().expect("node");
     assert!(node.leaf && node.children == 1, "{node:?}");
 
-    // reads by the exact bytes; the lossy rendering of the name is another key
     let info = value::inspect(&mut conn, a).await.unwrap();
     assert!(info.exists && info.key_type == "string", "{info:?}");
     let lossy = String::from_utf8_lossy(a).into_owned();
@@ -954,7 +914,6 @@ async fn names_that_are_not_utf8_are_read_and_written_by_their_bytes() {
     fields.sort();
     assert_eq!(fields, [&b"f\xff"[..], b"plain"]);
 
-    // writes: expiry, a field addressed by its bytes, rename, delete
     let o = mutate::apply(&mut conn, a, &Op::Expire { seconds: 600 }, true).await.unwrap();
     assert!(o.ttl.is_some_and(|t| t > 500), "{o:?}");
     assert_eq!(o.added, vec![a.to_vec()]);
@@ -983,12 +942,9 @@ async fn names_that_are_not_utf8_are_read_and_written_by_their_bytes() {
     mutate::write_through(&mut index, &o).unwrap();
     assert!(!value::inspect(&mut conn, a).await.unwrap().exists);
     assert_eq!(index.key_count(), 7);
-    // the child keeps its parent node, which is no longer a key
     let node = index.node(b"bin:", b"\xff\xfe").unwrap().expect("node");
     assert!(!node.leaf && node.children == 1, "{node:?}");
 
-    // a delete under a prefix takes exactly the keys that start with it:
-    // the typed pattern `a*b:*` matches four keys, the prefix `a*b:` two
     let typed = Plan::new(search::parse("a*b:*")).unwrap();
     assert_eq!(index.search_count(&typed, &never).unwrap(), Some(4));
     let plan = Plan::new(Query::prefix(b"a*b:")).unwrap();
@@ -1005,7 +961,6 @@ async fn names_that_are_not_utf8_are_read_and_written_by_their_bytes() {
     assert_eq!(names_matching(&index, "a*"), vec!["aXXb:1", "aXb:1"]);
     assert_eq!(dbsize(&mut conn).await, 5);
 
-    // and under a prefix that is not UTF-8
     let plan = Plan::new(Query::prefix(b"bin:\xff")).unwrap();
     let handle = mutate::start_delete(
         Router::single(manager.clone(), manager.connect().await.unwrap()),
@@ -1030,7 +985,6 @@ async fn verify_reconciles_a_pattern_against_the_server() {
     let mut index = Index::open(Location::Memory, &IndexOptions { cache_mb: 16, shards: 2 }).unwrap();
     index.set_delimiter(b':').unwrap();
     let g = index.begin_generation(false, None).unwrap();
-    // the index is stale: one user key never scanned, one deleted on the server
     let mut stale: Vec<Vec<u8>> = keys.iter().map(|k| k.as_bytes().to_vec()).collect();
     stale.retain(|k| k != b"user:7:cart");
     stale.push(b"user:9999:cart".to_vec());
@@ -1062,10 +1016,8 @@ async fn verify_reconciles_a_pattern_against_the_server() {
             .rows
             .is_empty()
     );
-    // a scan cursor persisted for a resume survives the reconciliation
     assert_eq!(index.scan_state().unwrap().cursor, 0);
 
-    // a bounded walk never removes
     let limited = VerifyOptions {
         max_calls: 1,
         count: 10,
@@ -1117,7 +1069,6 @@ async fn mutations_write_through_the_index() {
     let mut index = outcome.index;
     assert_eq!(index.key_count(), 400);
 
-    // a new string appears in the index in the same action
     let o = mutate::apply(
         &mut conn,
         b"new:str",
@@ -1136,7 +1087,6 @@ async fn mutations_write_through_the_index() {
     assert_eq!(index.key_count(), 401);
     assert_eq!(names_matching(&index, "new:*"), vec!["new:str"]);
 
-    // expiry is cached on the row; an edit with KEEPTTL keeps it; persist clears it
     let o = mutate::apply(&mut conn, b"new:str", &Op::Expire { seconds: 600 }, true)
         .await
         .unwrap();
@@ -1174,7 +1124,6 @@ async fn mutations_write_through_the_index() {
             .is_err()
     );
 
-    // rename moves the row
     let o = mutate::apply(&mut conn, b"new:str", &Op::Rename { to: b"new:str2".to_vec() }, true)
         .await
         .unwrap();
@@ -1185,7 +1134,6 @@ async fn mutations_write_through_the_index() {
     assert_eq!(index.key_count(), 401);
     assert_eq!(names_matching(&index, "new:*"), vec!["new:str2"]);
 
-    // a collection that loses its last member is gone from the index too
     let o = mutate::apply(
         &mut conn,
         b"new:hash",
@@ -1207,7 +1155,6 @@ async fn mutations_write_through_the_index() {
     assert_eq!(mutate::write_through(&mut index, &o).unwrap().removed, 1);
     assert_eq!(index.key_count(), 401);
 
-    // every other native type: add, change, remove
     let o = mutate::apply(&mut conn, b"new:set", &Op::SetAdd { member: b"m".to_vec() }, true)
         .await
         .unwrap();
@@ -1282,7 +1229,6 @@ async fn mutations_write_through_the_index() {
     assert_eq!(index.key_count(), 403);
     assert_eq!(index.key_count(), dbsize(&mut conn).await);
 
-    // delete, with UNLINK and with the DEL fallback
     let o = mutate::apply(&mut conn, b"new:list", &Op::Delete, true).await.unwrap();
     assert_eq!(o.reply, "1");
     assert_eq!(mutate::write_through(&mut index, &o).unwrap().removed, 1);
@@ -1293,7 +1239,6 @@ async fn mutations_write_through_the_index() {
     assert_eq!(mutate::write_through(&mut index, &o).unwrap().removed, 0);
     assert_eq!(index.key_count(), 401);
     assert_eq!(index.key_count(), dbsize(&mut conn).await);
-    // a scan cursor persisted for a resume survives write-through
     assert_eq!(index.scan_state().unwrap().cursor, 0);
 }
 
@@ -1313,7 +1258,6 @@ async fn pattern_delete_runs_in_batches_with_pause_and_cancel() {
     let index = outcome.index;
     assert_eq!(index.key_count(), 20_000);
 
-    // a full run
     let plan = Plan::new(search::parse("user:*:cart")).unwrap();
     let handle = mutate::start_delete(
         Router::single(manager.clone(), manager.connect().await.unwrap()),
@@ -1339,7 +1283,6 @@ async fn pattern_delete_runs_in_batches_with_pause_and_cancel() {
     );
     assert_eq!(names_matching(&index, "user:7:*"), vec!["user:7:profile"]);
 
-    // cancel mid-way: what was deleted is gone from both, nothing else is
     let plan = Plan::new(search::parse("event:*")).unwrap();
     let handle = mutate::start_delete(
         Router::single(manager.clone(), manager.connect().await.unwrap()),
@@ -1372,7 +1315,6 @@ async fn pattern_delete_runs_in_batches_with_pause_and_cancel() {
         Some(left)
     );
 
-    // pause holds the server still, resume finishes; the DEL fallback works
     let handle = mutate::start_delete(
         Router::single(manager.clone(), manager.connect().await.unwrap()),
         index,
@@ -1409,7 +1351,6 @@ async fn pattern_delete_runs_in_batches_with_pause_and_cancel() {
     assert_eq!(index.key_count(), 10_000);
     assert_eq!(dbsize(&mut conn).await, 10_000);
 
-    // a flush clears the server; the caller clears the index
     let mut index = index;
     mutate::flush(&mut conn, false).await.unwrap();
     index.clear().unwrap();
@@ -1436,7 +1377,6 @@ async fn scans_prefer_a_reachable_replica() {
     assert!(caps.replicas[0].online(), "{:?}", caps.replicas);
     let keys = sample_keys(5000);
     fill(&mut conn, &keys).await;
-    // replication is asynchronous; wait until the replica has every key
     let replica = manager.connect_to(&caps.replicas[0].addr).await.unwrap();
     let mut replica = replica;
     for _ in 0..100 {
@@ -1469,7 +1409,6 @@ async fn scans_prefer_a_reachable_replica() {
         .unwrap();
     assert_eq!(plan.nodes[0].role, Role::Replica);
 
-    // a server without replicas: the polite profile refuses, fast falls back
     let mut lonely = caps.clone();
     lonely.replicas.clear();
     let err = targets(&manager, &lonely, None, ScanTarget::Auto, ScanProfile::Polite)
@@ -1485,12 +1424,10 @@ async fn scans_prefer_a_reachable_replica() {
     let plan = targets(&manager, &lonely, None, ScanTarget::Auto, ScanProfile::Fast).await.unwrap();
     assert_eq!(plan.nodes[0].role, Role::Primary);
     assert_eq!(plan.notes, vec!["no replica listed; scanning the primary".to_string()]);
-    // the explicit primary target overrides the polite rule
     let plan = targets(&manager, &lonely, None, ScanTarget::Primary, ScanProfile::Polite)
         .await
         .unwrap();
     assert_eq!(plan.nodes[0].role, Role::Primary);
-    // an unreachable replica is noted and skipped
     let mut dead = caps.clone();
     dead.replicas[0].addr.port = 1;
     let plan = targets(&manager, &dead, None, ScanTarget::Auto, ScanProfile::Fast).await.unwrap();
@@ -1526,8 +1463,6 @@ async fn normal_profile_completes_with_load_sampling() {
     assert_eq!(outcome.progress.phase, ScanPhase::Complete);
     assert_eq!(outcome.index.key_count(), 3000);
     assert!(outcome.progress.backoff <= LoadMonitor::MAX_LEVEL, "{:?}", outcome.progress);
-    // COUNT is a hint: a call returns whole hash buckets, so 3000 keys at
-    // COUNT 100 take about 30 calls, not at least 30
     assert!(outcome.progress.calls >= 20, "{:?}", outcome.progress);
 }
 
@@ -1578,7 +1513,6 @@ async fn live_updates_follow_keyspace_notifications() {
     .await
     .expect("subscription went live");
 
-    // new, deleted, renamed, expired
     let mut pipe = commands::pipeline();
     pipe.add_command(testing::set(b"live:new", b"1"));
     pipe.add_command(write::unlink(&[b"user:1:cart"]));
@@ -1591,7 +1525,6 @@ async fn live_updates_follow_keyspace_notifications() {
     let mut pexpire = redis::cmd("PEXPIRE");
     pexpire.arg("live:short").arg(50);
     conn.raw(&pexpire).await.unwrap();
-    // read the expired key so the server notices (lazy expiry is enough)
     tokio::time::sleep(Duration::from_millis(120)).await;
     let _ = conn.raw(&commands::exists(&[b"live:short"])).await.unwrap();
 
@@ -1639,7 +1572,6 @@ async fn live_updates_follow_keyspace_notifications() {
     })
     .await
     .expect("subscription stopped");
-    // leave the server as it was
     conn.raw(&commands::config_set(notify::PARAMETER, &original)).await.unwrap();
 }
 
@@ -1660,7 +1592,6 @@ async fn databases_are_listed_and_switchable() {
     assert!(i64::from(dbs.count) > db, "{dbs:?}");
     assert_eq!(dbs.keys.get(&db), Some(&1200), "{dbs:?}");
 
-    // another database of the same server: own id (own index), same server
     let other_db = if db == 0 { 1 } else { db - 1 };
     let other = manager.profile().with_db(other_db);
     assert_ne!(other.id, manager.profile().id);
@@ -1671,7 +1602,6 @@ async fn databases_are_listed_and_switchable() {
     let expected = dbs.keys.get(&other_db).copied().unwrap_or(0);
     assert_eq!(other_caps.dbsize, Some(expected), "DBSIZE of db {other_db} against INFO keyspace");
 
-    // a database the server does not have is refused, not silently db 0
     let beyond = ConnectionManager::new(manager.profile().with_db(i64::from(dbs.count)));
     assert!(beyond.connect().await.is_err());
 }
@@ -1709,7 +1639,6 @@ async fn a_unix_socket_reaches_the_server_and_its_replica() {
         assert_ne!(plan.nodes[0].conn.addr().port, 0, "the replica is a TCP address");
     }
 
-    // TLS and a tunnel make no sense for a file on this machine
     let mut tls = profile.clone();
     tls.tls = true;
     let e = ConnectionManager::new(tls).connect().await.unwrap_err();

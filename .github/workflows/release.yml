@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  # a dry run: every platform is built and the packages are kept as
+  # artifacts of the run, but nothing is released
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,7 +23,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Check that the tag matches the version
+        if: github.event_name == 'push'
         run: python3 scripts/check-version.py --tag "$GITHUB_REF_NAME"
+      - name: Check that the versions agree
+        if: github.event_name != 'push'
+        run: python3 scripts/check-version.py
 
   build-linux:
     name: build (linux ${{ matrix.arch }})
@@ -35,8 +42,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_TERM_COLOR: always
-      # the workspace profile keeps debug info for local profiling; the
-      # packages ship without it
       CARGO_PROFILE_RELEASE_STRIP: 'true'
     steps:
       - uses: actions/checkout@v7
@@ -51,15 +56,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: npm ci
-      # builds the frontend (beforeBuildCommand) and the bundles named in
-      # bundle.targets of src-tauri/tauri.conf.json
       - name: Build Tauri application
         run: npm run build:tauri
       - name: Prepare Linux artifacts
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="$(node -p "require('./package.json').version")"
           mkdir -p release-artifacts
           cp target/release/bundle/appimage/*.AppImage "release-artifacts/keyfold_${VERSION}_${ARCH}.AppImage"
           cp target/release/bundle/deb/*.deb "release-artifacts/keyfold_${VERSION}_${ARCH}.deb"
@@ -72,8 +75,95 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # One universal binary for Intel and Apple silicon. It is not signed with
+  # an Apple certificate and not notarised: Gatekeeper asks on first start.
+  build-mac:
+    name: build (macos universal)
+    needs: [checks, version]
+    runs-on: macos-15
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_RELEASE_STRIP: 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Put the installed cargo first on the PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Build Tauri application (universal)
+        run: npx tauri build --target universal-apple-darwin
+      - name: Prepare macOS artifacts
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          mkdir -p release-artifacts
+          cp target/universal-apple-darwin/release/bundle/dmg/*.dmg "release-artifacts/keyfold_${VERSION}_universal.dmg"
+          ls -l release-artifacts
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-mac
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # NSIS installers; arm64 is cross-compiled on the x64 runner. They are
+  # not signed: SmartScreen asks on first start.
+  build-windows:
+    name: build (windows ${{ matrix.arch }})
+    needs: [checks, version]
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_RELEASE_STRIP: 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
+      - run: npm ci
+      - name: Build Tauri application
+        run: npx tauri build --target ${{ matrix.target }}
+      - name: Prepare Windows artifacts
+        shell: pwsh
+        run: |
+          $VERSION = node -p "require('./package.json').version"
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          $installer = Get-ChildItem "target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw "no NSIS installer was built" }
+          Copy-Item $installer.FullName "release-artifacts/keyfold_${VERSION}_${{ matrix.arch }}-setup.exe"
+          Get-ChildItem release-artifacts
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 7
+
   release:
-    needs: [build-linux]
+    needs: [build-linux, build-mac, build-windows]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -112,6 +202,17 @@ jobs:
             echo "- [AppImage (arm64)](${BASE_URL}/keyfold_${VERSION}_arm64.AppImage)"
             echo "- [Debian Package](${BASE_URL}/keyfold_${VERSION}_amd64.deb)"
             echo "- [Debian Package (arm64)](${BASE_URL}/keyfold_${VERSION}_arm64.deb)"
+            echo
+            echo "### macOS"
+            echo "- [Disk image, Intel and Apple silicon](${BASE_URL}/keyfold_${VERSION}_universal.dmg)"
+            echo
+            echo "The app is not signed with an Apple certificate. On first start, right-click it in Applications and choose Open, or run \`xattr -d com.apple.quarantine /Applications/Keyfold.app\`."
+            echo
+            echo "### Windows"
+            echo "- [Installer (x64)](${BASE_URL}/keyfold_${VERSION}_x64-setup.exe)"
+            echo "- [Installer (arm64)](${BASE_URL}/keyfold_${VERSION}_arm64-setup.exe)"
+            echo
+            echo "The installer is not signed. When SmartScreen stops it, choose \"More info\" and then \"Run anyway\"."
             if [ -n "$PREVIOUS_TAG" ]; then
               echo
               echo "---"
@@ -130,4 +231,7 @@ jobs:
             artifacts/release-linux-amd64/*.AppImage \
             artifacts/release-linux-amd64/*.deb \
             artifacts/release-linux-arm64/*.AppImage \
-            artifacts/release-linux-arm64/*.deb
+            artifacts/release-linux-arm64/*.deb \
+            artifacts/release-mac/*.dmg \
+            artifacts/release-windows-x64/*.exe \
+            artifacts/release-windows-arm64/*.exe

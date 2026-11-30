@@ -18,7 +18,6 @@ function header(dbs: Databases | "denied", over: Partial<Connection> = {}) {
     memoryStats: () => Promise.resolve({ backendRss: 1 << 26, webviewRss: 1 << 27, processes: [] }),
   });
   const [conn, setConn] = createSignal(connection({ id: 1, db: 0, dbsize: 1500, ...over }));
-  // what the app does: a switch opens a new session on the other database
   const onSwitchDb = vi.fn((db: number) => {
     setConn(connection({ ...conn(), id: conn().id + 1, db, dbsize: 0 }));
     return Promise.resolve();

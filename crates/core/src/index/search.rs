@@ -256,13 +256,6 @@ impl Index {
         if self.fts {
             return Ok(true);
         }
-        // `detail = none`: no positions, which `LIKE` through the trigram
-        // index does not need, and a fraction of the build time of a full
-        // table. Bulk load in batches of 50k names read in name order, each
-        // name's rowid written back to its `keys` row, with a 64 MB
-        // pending-terms hash, a larger page cache for the duration and one
-        // `optimize` at the end; those two settings are per connection. The
-        // `fts5vocab` view answers how common a trigram is.
         let cache: i64 = self.keys.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
         self.keys.execute_batch(
             "DROP TABLE IF EXISTS keys_fts_v; DROP TABLE IF EXISTS keys_fts; \
@@ -387,7 +380,6 @@ mod tests {
         let idx = filled();
         let brute = |f: &dyn Fn(&[u8]) -> bool| -> Vec<Vec<u8>> {
             let mut v: Vec<Vec<u8>> = idx.keys_after(None, 200).unwrap().into_iter().chain(std::iter::empty()).collect();
-            // keys_after is windowed; walk it fully
             let mut after = v.last().cloned();
             while let Some(a) = after.clone() {
                 let page = idx.keys_after(Some(&a), 200).unwrap();
@@ -429,7 +421,6 @@ mod tests {
         assert!(page.cancelled);
         assert!(page.rows.is_empty());
         assert_eq!(idx.search_count(&plan, &cancel).unwrap(), None);
-        // a substring count is a single statement and ignores the flag
         let plan = Plan::new(parse("cart")).unwrap();
         assert_eq!(idx.search_count(&plan, &cancel).unwrap(), Some(3000));
     }
@@ -452,7 +443,6 @@ mod tests {
         assert!(calls >= 1);
         assert!(idx.has_fts());
         let cancel = AtomicBool::new(false);
-        // `session` is in 13 % of the keys: common trigrams stay on the scan
         let plan = Plan::new(parse("session")).unwrap();
         assert!(!idx.search(&plan, None, 50, &cancel).unwrap().via_fts);
         let plan = Plan::new(parse("Session:1")).unwrap();
@@ -468,10 +458,8 @@ mod tests {
         assert_eq!(all(&idx, "session"), before);
         assert_eq!(all(&idx, "*ssion*"), before_glob);
         assert_eq!(all(&idx, "Session:1").len(), 111);
-        // short terms cannot use trigrams and fall back to the scan
         let short = Plan::new(parse("ab")).unwrap();
         assert!(!idx.search(&short, None, 10, &cancel).unwrap().via_fts);
-        // writes keep the table in step
         let g = idx.scan_state().unwrap().generation;
         idx.ingest(vec![b"fresh:session:1".to_vec()], g, 0, 0).unwrap();
         assert_eq!(all(&idx, "session").len(), before.len() + 1);
@@ -482,7 +470,6 @@ mod tests {
             .query_row("SELECT count(*) FROM keys_fts", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, idx.key_count());
-        // aborting a build leaves no table behind
         idx.drop_fts().unwrap();
         assert!(!idx.has_fts());
         assert!(!idx.build_fts(&mut |_, _| false).unwrap());

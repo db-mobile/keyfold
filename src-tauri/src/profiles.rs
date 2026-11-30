@@ -214,14 +214,12 @@ impl StoredSsh {
             return Err(format!("not an SSH host name: {:?}", self.host));
         }
         self.jump = self.jump.map(|j| j.trim().to_string()).filter(|j| !j.is_empty());
-        // without the configuration file the connection is all there is
         if self.user.is_empty() && !self.use_config {
             return Err("the SSH tunnel needs a user name".into());
         }
         if self.port == Some(0) {
             return Err("the SSH port must be between 1 and 65535".into());
         }
-        // what a connect would refuse is refused now; the file is not read for it
         let me = keyfold_core::ssh_config::Local {
             file: None,
             home: PathBuf::new(),
@@ -277,7 +275,6 @@ fn default_target() -> String {
 fn address(socket: Option<&str>, sentinel: Option<&StoredSentinel>, host: &str, port: u16) -> String {
     match (socket.map(str::trim).filter(|s| !s.is_empty()), sentinel) {
         (Some(socket), _) => socket.to_string(),
-        // the primary's name is the server; which sentinels are asked is not
         (None, Some(s)) => format!("sentinel:{}", s.master.trim()),
         (None, None) => format!("{}:{port}", host.trim()),
     }
@@ -306,7 +303,6 @@ impl StoredProfile {
         };
         let password = if self.password_saved { secrets::get(&self.id)? } else { None };
         let password_missing = self.password_saved && password.is_none();
-        // a bastion's secret that is gone is no error: the login asks for it
         let ssh_secret = if self.ssh_secret_saved {
             secrets::get(&secrets::ssh_account(&self.id))?
         } else {
@@ -347,7 +343,6 @@ impl StoredProfile {
             if self.ssh.is_some() {
                 return Err("a Unix socket is not reached through an SSH tunnel".into());
             }
-            // a file on this machine: there is nothing for TLS to verify
             self.tls = false;
             self.sentinel = None;
         } else if let Some(sentinel) = self.sentinel.take() {
@@ -363,8 +358,6 @@ impl StoredProfile {
         if self.db < 0 {
             return Err(format!("no database {}", self.db));
         }
-        // "production" and "Prod" are understood, and stored as the one
-        // spelling the list's badge and the header know
         self.tag = Tag::parse(&self.tag)
             .ok_or_else(|| format!("unknown tag {:?}", self.tag))?
             .as_str()
@@ -415,12 +408,10 @@ impl StoredProfile {
                         passphrase: ssh_secret,
                         certificate: s.cert_path.as_deref().map(expand_home),
                     },
-                    // a password that is not stored is asked for at login
                     "password" => SshAuth::Password(ssh_secret),
                     "interactive" => SshAuth::Interactive,
                     other => return Err(format!("unknown SSH login method {other:?}")),
                 };
-                // the file is read now, at connect, so an edit of it counts
                 let mut config = resolve(&s.spec(auth), &Local::of_this_user(s.use_config)).map_err(|e| e.to_string())?;
                 config.known_hosts = known_hosts;
                 Some(config)
@@ -436,8 +427,6 @@ impl StoredProfile {
             }),
             None => None,
         };
-        // behind sentinels the profile has no address of its own: the
-        // primary's name stands in until they are asked
         let (host, port) = match (&socket, &sentinel) {
             (Some(path), _) => (path.to_string_lossy().into_owned(), 0),
             (None, Some(s)) => (s.master.clone(), 0),
@@ -519,7 +508,6 @@ impl ProfileStore {
         };
         let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
         let fail = |e: std::io::Error| format!("could not write {}: {e}", self.path.display());
-        // the app's data directory and everything in it is the user's alone
         if let Some(dir) = self.path.parent() {
             keyfold_core::private::own_dir(dir).map_err(fail)?;
         }
@@ -873,8 +861,6 @@ pub async fn profile_save(
                 stored.password_saved = true;
             }
         }
-        // the bastion's secret: the same three answers, in its own entry;
-        // a tunnel that is gone or asks the agent keeps none
         let had_secret = existing.as_ref().is_some_and(|e| e.ssh_secret_saved);
         let wants_secret = stored.ssh.as_ref().is_some_and(StoredSsh::keeps_secret);
         let account = secrets::ssh_account(&stored.id);
@@ -897,7 +883,6 @@ pub async fn profile_save(
                 stored.ssh_secret_saved = true;
             }
         }
-        // the sentinels' password: the same three answers once more
         let had_secret = existing.as_ref().is_some_and(|e| e.sentinel_secret_saved);
         let account = secrets::sentinel_account(&stored.id);
         match sentinel_secret.as_deref() {
@@ -1119,7 +1104,6 @@ fn import_text(text: &str, taken: &[String]) -> Result<(Vec<StoredProfile>, Vec<
             .map_or_else(|| format!("entry {}", i + 1), str::to_string);
         let parsed = serde_json::from_value::<ProfileInput>(entry)
             .map_err(|e| e.to_string())
-            // an id in the file names nothing here: every import is a new connection
             .and_then(|input| stored_from(ProfileInput { id: None, ..input }, None));
         match parsed {
             Ok(mut profile) => {
@@ -1324,7 +1308,6 @@ pub struct UrlParts {
 #[tauri::command]
 pub fn profile_from_url(url: String) -> Result<UrlParts, String> {
     let p = Profile::from_url(url.trim()).map_err(|e| e.to_string())?;
-    // a socket URL fills the socket and leaves the editor's host alone
     let socket = p.socket.as_ref().map(|s| s.to_string_lossy().into_owned());
     Ok(UrlParts {
         name: p.addr().to_string(),
@@ -1465,7 +1448,6 @@ pub async fn choose_file(app: AppHandle, title: String) -> Result<Option<String>
     use tauri_plugin_dialog::DialogExt;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app.dialog().file().set_title(title);
-    // keys and certificates are usually where ssh keeps its own
     if let Some(home) = std::env::home_dir() {
         let ssh = home.join(".ssh");
         dialog = dialog.set_directory(if ssh.is_dir() { ssh } else { home });
@@ -1558,7 +1540,6 @@ mod tests {
         let mut bad = sample("a", "A");
         bad.index_mode = Some("some".into());
         assert!(bad.validated().is_err());
-        // a file written before the field existed
         let old: StoredProfile = serde_json::from_str(r#"{"id":"x","name":"n","host":"h","port":1,"tag":"dev"}"#).unwrap();
         assert_eq!(old.index_mode, None);
     }
@@ -1582,7 +1563,6 @@ mod tests {
         let v = p.clone().validated().unwrap();
         let s = v.ssh.clone().unwrap();
         assert_eq!((s.host.as_str(), s.user.as_str(), s.port), ("bastion.example", "ops", Some(2222)));
-        // what is written to disk names the key file and never a secret
         let json = serde_json::to_string(&v).unwrap();
         assert!(json.contains("id_ed25519") && json.contains("\"sshSecretSaved\":true"), "{json}");
         let profile = v
@@ -1600,7 +1580,6 @@ mod tests {
         assert_eq!(config.known_hosts.as_deref(), Some(std::path::Path::new("/data/known_hosts")));
         assert!(!format!("{config:?}").contains("the passphrase"));
 
-        // the agent and an interactive login keep no secret and no files
         for auth in ["agent", "interactive"] {
             p.ssh = Some(ssh(auth, Some("ignored")));
             let v = p.clone().validated().unwrap();
@@ -1618,7 +1597,6 @@ mod tests {
                 .auth,
             SshAuth::Interactive
         );
-        // a password that is not stored is asked for at login
         p.ssh = Some(ssh("password", None));
         let v = p.clone().validated().unwrap();
         assert!(v.ssh_secret_saved, "a stored password stays stored");
@@ -1654,7 +1632,6 @@ mod tests {
             p.ssh = Some(bad.clone());
             assert!(p.clone().validated().is_err(), "{bad:?}");
         }
-        // no tunnel, no secret; and a file from before the field existed
         p.ssh = None;
         assert!(!p.clone().validated().unwrap().ssh_secret_saved);
         let old: StoredProfile = serde_json::from_str(r#"{"id":"x","name":"n","host":"h","port":1,"tag":"dev"}"#).unwrap();
@@ -1742,7 +1719,6 @@ mod tests {
             with("valkey.sock").validated().is_err(),
             "a relative path depends on where the app was started"
         );
-        // blank means "not a socket", and then the host is checked again
         assert!(with("  ").validated().is_err());
         let tunnelled = StoredProfile {
             ssh: Some(StoredSsh {
@@ -1763,7 +1739,6 @@ mod tests {
     #[test]
     fn a_connection_moves_among_those_of_its_group() {
         let (store, dir) = temp_store("shift");
-        // two groups interleaved in the file, as edits over time leave them
         for (id, group) in [("a", None), ("x", Some("Shop")), ("b", None), ("y", Some("Shop")), ("c", None)] {
             store
                 .upsert(StoredProfile {
@@ -1777,7 +1752,6 @@ mod tests {
         assert_eq!(order(), "axcyb", "past the other group's entry, which stays where it is");
         assert!(store.shift("x", false).unwrap());
         assert_eq!(order(), "aycxb");
-        // the ends of a group, and an id that is not stored
         assert!(!store.shift("a", true).unwrap());
         assert!(!store.shift("b", false).unwrap());
         assert!(!store.shift("y", true).unwrap());
@@ -1806,7 +1780,6 @@ mod tests {
 
     #[test]
     fn a_test_takes_what_was_typed_and_never_a_secret_being_removed() {
-        // nothing in these cases reaches the keychain
         assert_eq!(secret_for_test(Some("typed".into()), true, "x").unwrap().as_deref(), Some("typed"));
         assert_eq!(secret_for_test(Some(String::new()), true, "x").unwrap(), None);
         assert_eq!(secret_for_test(None, false, "x").unwrap(), None);
@@ -1840,7 +1813,6 @@ mod tests {
             "{text}"
         );
 
-        // and comes back as the same connection under a new id, with nothing stored for it
         let (added, skipped) = import_text(&text, &[]).unwrap();
         assert!(skipped.is_empty(), "{skipped:?}");
         let back = &added[0];
@@ -1860,7 +1832,6 @@ mod tests {
         let good = |name: &str| serde_json::to_value(ProfileInput::from(&sample("x", name))).unwrap();
         let mut bad_tag = good("broken");
         bad_tag["tag"] = "qa".into();
-        // a spelling a person might write by hand is taken, and normalised
         let mut by_hand = good("orders");
         by_hand["tag"] = "Production".into();
         let mut with_id = good("stock");
@@ -1883,7 +1854,6 @@ mod tests {
         assert!(skipped[0].reason.contains("qa"), "{skipped:?}");
         assert_eq!(skipped[1].name, "entry 5");
 
-        // a newer format and a file of something else are refused whole
         let newer = serde_json::json!({ "keyfoldConnections": 2, "connections": [] }).to_string();
         assert!(import_text(&newer, &[]).unwrap_err().contains("newer version"));
         assert!(import_text(r#"{"version":1,"profiles":[]}"#, &[]).is_err());
@@ -1924,14 +1894,12 @@ mod tests {
         assert_eq!(with("  Shop ").validated().unwrap().group.as_deref(), Some("Shop"));
         assert_eq!(with("   ").validated().unwrap().group, None);
         assert!(with(&"g".repeat(61)).validated().is_err());
-        // a file written before groups existed
         let old: StoredProfile = serde_json::from_str(r#"{"id":"a","name":"A","host":"h","port":6379,"tag":"dev"}"#).unwrap();
         assert_eq!(old.group, None);
     }
 
     #[test]
     fn jump_hosts_and_the_ssh_configuration_are_optional_extras() {
-        // a connection stored before the fields existed: a port, a user, no file
         let old: StoredSsh = serde_json::from_str(r#"{"host":"bastion","port":2200,"user":"ops","auth":"agent"}"#).unwrap();
         assert_eq!((old.port, old.use_config, old.jump.clone()), (Some(2200), false, None));
         let mut p = sample("a", "A");
@@ -1947,7 +1915,6 @@ mod tests {
         assert_eq!(jumps, ["first:22", "second:2222"]);
         assert_eq!(config.jumps[1].user, "admin");
 
-        // only the file may leave the user open
         let nameless = StoredSsh {
             user: " ".into(),
             port: None,
@@ -1987,7 +1954,6 @@ mod tests {
         );
         assert_eq!((config.master.as_str(), config.password), ("orders", None));
         assert_eq!((p.host.as_str(), p.port), ("orders", 0));
-        // the primary's name is the server: other sentinels for it keep the index
         assert_eq!(v.address(), with("orders", &["other:1"]).address());
         assert_ne!(v.address(), with("stock", &["s1.example:26379"]).address());
         assert!(serde_json::to_string(&v).unwrap().contains("sentinelSecretSaved"));
@@ -1996,7 +1962,6 @@ mod tests {
         assert!(with("orders", &[]).validated().is_err());
         assert!(with("orders", &["s1:port"]).validated().is_err());
         assert!(with("orders", &["s1:0"]).validated().is_err());
-        // without sentinels nothing says a password of theirs is stored
         let plain = StoredProfile {
             sentinel_secret_saved: true,
             ..sample("a", "A")
@@ -2018,7 +1983,6 @@ mod tests {
             tls_files: f,
             ..sample("a", "A")
         };
-        // trimmed, empty means none, `~/` is the home directory
         let v = with(true, files(" /etc/ca.pem ", " ", "")).validated().unwrap();
         assert_eq!(
             v.tls_files,
@@ -2034,10 +1998,8 @@ mod tests {
         assert_eq!(core.cert, std::env::home_dir().map(|h| h.join("c.pem")));
         assert!(with(true, files("", "c.pem", "")).validated().is_err());
         assert!(with(true, files("", "", "k.pem")).validated().is_err());
-        // without TLS the paths are dropped, like the insecure switch
         let v = with(false, files("ca", "c", "k")).validated().unwrap();
         assert_eq!(v.tls_files, StoredTlsFiles::default());
-        // a file written before the fields existed still loads
         let old: StoredProfile = serde_json::from_str(r#"{"id":"a","name":"A","host":"h","port":6379,"tag":"dev","tls":true}"#).unwrap();
         assert_eq!(old.tls_files, StoredTlsFiles::default());
     }
@@ -2115,7 +2077,6 @@ mod tests {
             (Tag::Prod, Some(ScanProfile::Normal), ScanTarget::Replica)
         );
         assert!(p.tls && p.ephemeral_index());
-        // switching the database keeps the folder the index lives in
         assert_eq!(p.with_db(5).id, stored.id);
     }
 
@@ -2143,7 +2104,6 @@ mod tests {
             vec![("127.0.0.1_6379_0".to_string(), 10), ("db.example_6380_3".to_string(), 10)]
         );
 
-        // only a listed name is deleted: no stored id, no path, no file
         for bad in [
             stored[0].as_str(),
             "",

@@ -152,8 +152,6 @@ export function createTreeModel(props: TreeProps) {
     const cur = branches[key];
     if (!cur) return;
     if (cur.rows.length === 0 && key !== "") return;
-    // a folded node branch holds the fold's literals, not a window: a plain
-    // window would list the folded ids beside their fold
     const fold = cur.parent === null ? folds[key] : undefined;
     if (fold && fold !== "loading" && fold.folded) return;
     let after: TreeAfter | null = null;
@@ -243,15 +241,12 @@ export function createTreeModel(props: TreeProps) {
     if (n.children === 0) return;
     const key = branchKey(n.prefix, n.prefixRaw);
     const b = branches[key];
-    // on demand, opening a subtree the index knows only in part scans it
     if (!b?.expanded && onDemand() && n.scannedAt === null && n.scan === "idle") void scanSubtree(n, false);
     if (b?.expanded) {
       setBranches(key, "expanded", false);
-      // collapsing releases the fold decision (hysteresis ends here)
       if (n.children < FOLD_AT) {
         const fold = folds[key];
         setFolds(key, undefined);
-        // the rows of a folded level were its literals only: opening it again loads the level
         if (fold && fold !== "loading" && fold.folded) setBranches(key, { ...branches[key]!, rows: [], complete: false });
       }
       return;
@@ -369,7 +364,6 @@ export function createTreeModel(props: TreeProps) {
 
   const autoExpand = async (prefix: string) => {
     let n = branches[""]?.rows.find((x) => x.prefix === prefix);
-    // an index that is only now being filled (a sample, a first scan) shows the prefix a moment later
     for (let i = 0; i < 20 && !n; i++) {
       await new Promise((r) => setTimeout(r, 500));
       await loadWindow("", null);
@@ -423,14 +417,12 @@ export function createTreeModel(props: TreeProps) {
     });
   });
 
-  // Sort change: reload every loaded, unfolded branch from the start.
   createEffect(
     on(sort, (_s, prev) => {
       if (prev === undefined) return;
       for (const key of Object.keys(branches)) {
         const b = branches[key];
         const fold = b?.parent === null ? folds[key] : undefined;
-        // a folded node branch holds the fold's literals, not a window: nothing to reload
         if (!b || b.sort || (fold && fold !== "loading" && fold.folded)) continue;
         setBranches(key, { ...b, rows: [], complete: false });
         if (b.expanded) void loadWindow(key, null);
@@ -438,7 +430,6 @@ export function createTreeModel(props: TreeProps) {
     }),
   );
 
-  // "more" rows that come into view load the next window of their branch.
   createEffect(() => {
     if (!settled()) return;
     const rows = flat();
@@ -465,8 +456,6 @@ export function createTreeModel(props: TreeProps) {
     for (const key of visible) void refreshBranch(key);
   };
 
-  // Live counts: once a second while a scan runs, and once when it ends,
-  // refresh the branches that have rows on screen (always the root).
   createEffect(
     on(
       () => props.progress,
@@ -482,7 +471,6 @@ export function createTreeModel(props: TreeProps) {
     ),
   );
 
-  // A write changed the index: counts and children on screen are refetched.
   createEffect(
     on(
       () => props.version,
@@ -525,7 +513,6 @@ export function createTreeModel(props: TreeProps) {
 
   const foldOf = (r: { branch: string; fold: number }) => (folds[r.branch] as FoldInfo).folds[r.fold];
 
-  // One virtual item: its flat row and, for a node row, the node behind it.
   const row = (item: VirtualItem) => flat()[item.index];
   const node = (item: VirtualItem) => {
     const r = row(item);
@@ -619,7 +606,6 @@ export function createTreeModel(props: TreeProps) {
     keysLabel: () => {
       const r = root();
       if (!r) return "";
-      // on demand the index holds what was sampled and scanned so far
       if (onDemand() && r.scannedAt === null) return `${fmtCount(r.keys)}${props.conn.dbsize === null ? "" : ` of ${fmtCount(props.conn.dbsize)}`} keys seen`;
       return `${exact() ? "" : "≥ "}${fmtCount(r.keys)} keys`;
     },

@@ -115,7 +115,6 @@ impl keyfold_core::prompt::Prompter for Terminal {
                 let mut answers = Vec::new();
                 for field in &question.fields {
                     let prompt = format!("{}: ", field.label);
-                    // a secret is read without echo
                     let typed = if field.echo {
                         read_line(&prompt)
                     } else {
@@ -193,7 +192,6 @@ impl Target {
                 },
                 (None, Some("interactive"), _) => SshAuth::Interactive,
                 (None, Some("agent"), _) => SshAuth::Agent,
-                // without a password in the environment it is asked for
                 (None, Some("password"), password) => SshAuth::Password(password),
                 (None, Some(other), _) => bail!("unknown --ssh-auth {other:?}: agent, password or interactive"),
                 (None, None, Some(password)) => SshAuth::Password(Some(password)),
@@ -204,8 +202,6 @@ impl Target {
             let mut config = resolve(&spec, &Local::of_this_user(!reach.ssh_no_config))?;
             let known_hosts = cli_known_hosts();
             config.known_hosts = Some(known_hosts.clone());
-            // log in now: an unknown host key is a question for the user, not
-            // a failed connect. The tunnel is kept for the work that follows.
             let open = |config: SshConfig| {
                 let tunnel = Tunnel::new(config);
                 if std::io::stdin().is_terminal() {
@@ -213,7 +209,6 @@ impl Target {
                 }
                 tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(tunnel.ensure())).map(|()| tunnel)
             };
-            // every hop of a jump chain may show a key that is not known yet
             let tunnel = loop {
                 match open(config.clone()) {
                     Ok(tunnel) => break tunnel,

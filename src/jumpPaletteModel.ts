@@ -44,7 +44,6 @@ export function pushRecent(scope: string, key: KeyRef): KeyRef[] {
   try {
     localStorage.setItem(recentKey(scope), JSON.stringify(next));
   } catch {
-    // storage unavailable: recents are a convenience only
   }
   return next;
 }
@@ -58,7 +57,6 @@ export function createJumpPaletteModel(props: JumpPaletteProps) {
   const options = createMemo(() => {
     const t = text();
     const hits = recent.filter((k) => k.text.includes(t));
-    // what is typed is a text name; it leads unless a recent key is exactly it
     return t && !hits.some((k) => sameKey(k, textKey(t))) ? [textKey(t), ...hits] : hits;
   });
   const isRecent = (k: KeyRef) => recent.some((r) => sameKey(r, k));

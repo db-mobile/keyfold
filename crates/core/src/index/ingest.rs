@@ -152,8 +152,6 @@ pub fn parent_row(prefix: &[u8], delimiter: u8) -> Option<(&[u8], &[u8])> {
     }
 }
 
-// ---- phase 1: keys ---------------------------------------------------------
-
 /// Insert the batch's sorted distinct keys; returns the indices of keys that
 /// were new. With `fts`, new names also go into the trigram table.
 pub fn insert_keys(conn: &Connection, batch: &KeyBatch, generation: i64, fts: bool) -> Result<(Vec<u32>, IngestStats)> {
@@ -202,8 +200,6 @@ pub fn delete_keys(conn: &Connection, batch: &KeyBatch, fts: bool) -> Result<Vec
     }
     Ok(removed)
 }
-
-// ---- phase 2: deltas in memory --------------------------------------------
 
 /// Aggregate node deltas for the given keys (`sign` +1 insert, -1 remove),
 /// partitioned by shard and sorted by (parent, segment) within each.
@@ -262,8 +258,6 @@ pub fn build_entries(batch: &KeyBatch, which: &[u32], delimiter: u8, shards: usi
     });
     per_shard
 }
-
-// ---- phase 3: node rows per shard -----------------------------------------
 
 /// Upsert this shard's entries. Returns one delta per parent prefix whose
 /// set of distinct children changed. Entries are sorted by parent, so the
@@ -366,8 +360,6 @@ pub fn route_parents(batch: &KeyBatch, deltas: Vec<ParentRef>, shards: usize) ->
     routed
 }
 
-// ---- phase 4: parent counters ---------------------------------------------
-
 fn counter_sql(table: &str, where_clause: &str) -> String {
     let set = SegClass::ALL
         .iter()
@@ -435,8 +427,6 @@ pub fn apply_root_update(conn: &Connection, delta: &ParentDelta) -> Result<()> {
     ])?;
     Ok(())
 }
-
-// ---- serial API --------------------------------------------------------------
 
 impl Index {
     /// Add a batch of key names seen by generation `generation` and persist
@@ -694,7 +684,6 @@ mod tests {
         assert_eq!(u1.children, 2);
         assert_eq!(u1.seg_num, Some(1));
 
-        // duplicates and rescans do not move counts
         let s = idx.ingest(keys(&["user:1:profile", "plain", "plain"]), g, 7, 8).unwrap();
         assert_eq!(s, IngestStats { new: 0, existing: 3 });
         assert_eq!(idx.children(b"", None, 10, Sort::Name).unwrap()[1].count, 5);
@@ -784,7 +773,6 @@ mod tests {
         let root = idx.children(b"", None, 10, Sort::Name).unwrap();
         let segs: Vec<&[u8]> = root.iter().map(|n| n.segment.as_slice()).collect();
         assert_eq!(segs, vec![&b""[..], b"a", b"bin", b"trail"]);
-        // '' at root: both the empty key (leaf) and the ':lead' child
         assert!(root[0].leaf);
         assert_eq!(root[0].count, 2);
         assert_eq!(root[0].children, 1);
@@ -824,7 +812,6 @@ mod tests {
             idx.set_delimiter(b':').unwrap();
             let g = idx.begin_generation(false, None).unwrap();
             idx.ingest(keys(&["a:1", "a:2", "b:1"]), g, 0, 3).unwrap();
-            // simulate a crash after the keys file committed but before the shards did
             idx.keys_conn()
                 .execute("UPDATE meta SET v = v + 1 WHERE k = 'merge_seq'", [])
                 .unwrap();

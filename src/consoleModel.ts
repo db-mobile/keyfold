@@ -66,7 +66,6 @@ export function createConsoleModel(props: ConsoleProps) {
     try {
       localStorage.setItem(HEIGHT_KEY, String(Math.round(height)));
     } catch {
-      // the height then lasts for this run only
     }
   };
   setHeight(height);
@@ -85,7 +84,6 @@ export function createConsoleModel(props: ConsoleProps) {
     setLines(all.length > MAX_LINES ? all.slice(all.length - MAX_LINES) : all);
   };
 
-  // What was just printed is what the user wants to see.
   createEffect(
     on(lines, (l) => {
       if (l.length > 0) queueMicrotask(() => virtualizer.scrollToIndex(l.length - 1, { align: "end" }));
@@ -203,7 +201,6 @@ export function createConsoleModel(props: ConsoleProps) {
     clear: () => setLines([]),
     close: () => props.onClose(),
 
-    // rows
     items: () => virtualizer.getVirtualItems(),
     innerStyle: () => ({ height: `${virtualizer.getTotalSize()}px` }),
     rowStyle: (item: VirtualItem) => ({ transform: `translateY(${item.start}px)` }),
@@ -211,13 +208,11 @@ export function createConsoleModel(props: ConsoleProps) {
     rowText: (item: VirtualItem) => lines()[item.index]?.text ?? "",
     empty: () => lines().length === 0,
 
-    // the node of a cluster a command without keys goes to
     isCluster: () => props.conn.cluster !== null,
     primaries,
     prompt: () => (busy() ? "…" : ">"),
     placeholder: () => (props.conn.tag === "prod" ? "A command. Writes ask first on this connection." : "A command, as in redis-cli"),
 
-    // the line above the panel resizes it
     dragging,
     onPointerDown: (e: PointerEvent) => {
       e.preventDefault();
@@ -225,7 +220,6 @@ export function createConsoleModel(props: ConsoleProps) {
       setDragging(true);
     },
     onPointerMove: (e: PointerEvent) => {
-      // the panel ends above the status bar, whose height is 26 px and a border
       if (dragging()) setHeight(window.innerHeight - e.clientY - 27);
     },
     onPointerUp: () => {

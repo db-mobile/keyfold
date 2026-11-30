@@ -148,8 +148,6 @@ pub async fn apply(conn: &mut Conn, key: &[u8], op: &Op, use_unlink: bool) -> Re
     op.validate()?;
     if let Op::Delete = op {
         let v = match conn.raw(&if use_unlink { write::unlink(&[key]) } else { write::del(&[key]) }).await {
-            // an ACL without UNLINK often still has DEL; the connection
-            // has remembered the denial, so the next delete starts there
             Err(e) if use_unlink && e.denied_command().as_deref() == Some("unlink") => conn.raw(&write::del(&[key])).await?,
             other => other?,
         };
@@ -320,8 +318,6 @@ pub async fn flush(conn: &mut Conn, all: bool) -> Result<()> {
     Ok(())
 }
 
-// ---- pattern delete ------------------------------------------------------------
-
 #[derive(Debug, Clone)]
 pub struct DeleteConfig {
     /// Keys per `UNLINK` call.
@@ -445,7 +441,6 @@ async fn run_delete(
     let _ = progress_tx.send_replace(progress.clone());
     let batch = config.batch.clamp(1, 1000);
 
-    // The exact count first, so the UI can show "1,204 of 5,000".
     let plan_count = plan.clone();
     let (mut index, total) = tokio::task::spawn_blocking(move || {
         let never = AtomicBool::new(false);
@@ -463,7 +458,6 @@ async fn run_delete(
     let mut outcome_phase = DeletePhase::Complete;
     let mut failure: Option<Error> = None;
     loop {
-        // Honour pause and cancel between calls.
         let mut cancelled = false;
         loop {
             let current = *control.borrow_and_update();
@@ -490,7 +484,6 @@ async fn run_delete(
             break;
         }
 
-        // Up to `batch` names from the index, in windows of at most 200.
         let mut names: Vec<Vec<u8>> = Vec::with_capacity(batch);
         let mut exhausted = false;
         while names.len() < batch && !exhausted {
@@ -527,7 +520,6 @@ async fn run_delete(
         }
         progress.matched += names.len() as u64;
 
-        // The server first; the index only once the server confirmed.
         let refs: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
         let use_unlink = config.use_unlink && !router.manager().denials().contains("unlink");
         match delete_batch(&mut router, &refs, use_unlink).await {
@@ -582,8 +574,6 @@ async fn run_delete(
 async fn delete_batch(router: &mut Router, names: &[&[u8]], use_unlink: bool) -> Result<(u64, u64)> {
     if use_unlink {
         return match delete_batch_with(router, names, true).await {
-            // nothing was deleted by a refused UNLINK (on a cluster every
-            // node refuses alike), so the whole batch goes again as DEL
             Err(e) if e.denied_command().as_deref() == Some("unlink") => delete_batch_with(router, names, false).await,
             other => other,
         };
@@ -617,8 +607,6 @@ async fn delete_batch_with(router: &mut Router, names: &[&[u8]], use_unlink: boo
                 Ok(Value::Int(n)) => deleted += n.max(0) as u64,
                 Ok(other) => return Err(Error::reply(name, format!("{other:?}"))),
                 Err(e) if e.redirect().is_some() => {
-                    // the slot moved between batches: refresh and let the
-                    // next batch route correctly; this key is retried alone
                     router.refresh().await?;
                     return Err(e);
                 }

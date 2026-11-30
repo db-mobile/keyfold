@@ -106,7 +106,6 @@ pub async fn console_run(
     let verdict = match con.inspect(&args, prod).await {
         Ok(v) => v,
         Err(e) => {
-            // the console's connection may be gone: the next line opens a new one
             *slot = None;
             return Err(e.to_string());
         }
@@ -147,7 +146,6 @@ pub async fn console_run(
 
     let ran = match con.run(&args, node.as_ref(), &verdict).await {
         Ok(r) => r,
-        // not sent: keys in different slots, for example
         Err(e) => return Ok(ConsoleReplyDto::unsent("refused", vec![plain(&e)], None)),
     };
     let (status, rendered) = match &ran.reply {
@@ -234,7 +232,6 @@ async fn follow(app: &AppHandle, session: &Arc<Session>, effect: &Effect) -> Opt
             }
         }
         Effect::Flushed => {
-            // as the flush command does: empty the index and start over
             let Some(mut index) = session.take_writer().await else {
                 session.index_stale.store(true, Ordering::Relaxed);
                 return Some("the index is busy and still shows the keys; rescan when the scan has ended".to_string());

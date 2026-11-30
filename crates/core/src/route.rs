@@ -270,8 +270,6 @@ impl Router {
             hop.addr = Some(target);
             return true;
         }
-        // behind sentinels, a primary that is gone or answers READONLY has
-        // been replaced: ask where the new one is before the one retry
         let sentinel = self.topology.is_none() && self.manager.profile().sentinel.is_some();
         if (is_transport(e) || (sentinel && is_readonly(e))) && !hop.reconnected {
             hop.reconnected = true;
@@ -344,8 +342,6 @@ impl Router {
                 }
             }
         }
-        // A cluster has db 0 only unless the server knows
-        // `cluster-databases` (asked, never inferred from a version).
         let cluster = self.is_cluster();
         let parameter = if cluster { "cluster-databases" } else { "databases" };
         let seed = self.seed.clone();

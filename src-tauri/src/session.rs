@@ -308,7 +308,6 @@ impl Session {
         if let Some(t) = tunnel.filter(|t| profile.ssh.as_ref() == Some(t.config())) {
             manager = manager.with_tunnel(t);
         }
-        // a login that needs a passphrase or a password asks at the window
         if let Some(prompter) = crate::prompts::prompter() {
             manager = manager.with_prompter(prompter);
         }
@@ -327,11 +326,7 @@ impl Session {
             None if caps.dbsize.is_some_and(|n| n > AUTO_INDEX_THRESHOLD) => (IndexMode::OnDemand, true),
             None => (IndexMode::Full, true),
         };
-        // without an index the files still exist, empty, in the temp
-        // directory: nothing is ever written to them
         let (location, ephemeral_dir) = if profile.ephemeral_index() || index_mode == IndexMode::None {
-            // a directory of its own with a random name, user-only: a
-            // name another local user can guess could be put there first
             let mut builder = tempfile::Builder::new();
             builder.prefix("keyfold-");
             #[cfg(unix)]
@@ -347,7 +342,6 @@ impl Session {
         } else {
             let root = cache_dir.join("indexes");
             let dir = root.join(&profile.id);
-            // folder names carry host names, the files key names (CONCEPT 3.4)
             for d in [&root, &dir] {
                 keyfold_core::private::own_dir(d).map_err(|e| format!("could not create {}: {e}", d.display()))?;
             }
@@ -638,7 +632,6 @@ impl Session {
     pub fn prefix_state(&self, reader: &Index, prefix: &[u8]) -> Result<PrefixState, String> {
         let scanned_at = reader.coverage(prefix).map_err(|e| e.to_string())?.map(|c| c.at);
         let job = self.job.lock().map_err(|_| "job poisoned")?.clone();
-        // a scan over the prefix makes it fresh; one beneath it only moves its counts
         let (running, moving) = match &job {
             None => (false, false),
             Some(ScanJob::Full) | Some(ScanJob::Sample) => (job == Some(ScanJob::Full), true),
@@ -684,7 +677,6 @@ impl Session {
             if queue.iter().any(|q| prefix.starts_with(q)) {
                 return Ok("covered");
             }
-            // a scan of this prefix makes the ones beneath it redundant
             queue.retain(|q| !q.starts_with(&prefix));
             queue.push_back(prefix);
             return Ok("queued");
@@ -773,7 +765,6 @@ impl Session {
                     break;
                 }
             }
-            // Take the index back (or reopen it after a failure).
             let handle = session.scan.lock().await.take();
             let mut final_progress = None;
             if let Some(h) = handle {
@@ -797,7 +788,6 @@ impl Session {
                 && p.phase == ScanPhase::Complete
                 && session.job_name() == "full"
             {
-                // everything was read again: whatever the console did is in the index now
                 session.index_stale.store(false, Ordering::Relaxed);
             }
             if let Some(p) = final_progress {

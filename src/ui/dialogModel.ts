@@ -25,7 +25,6 @@ export function createDialogModel(props: DialogProps) {
   const before = document.activeElement as HTMLElement | null;
 
   onMount(() => {
-    // an autofocused control inside wins; otherwise the dialog itself
     setTimeout(() => {
       if (el && !el.contains(document.activeElement)) el.focus();
     });
@@ -59,7 +58,6 @@ export function createDialogModel(props: DialogProps) {
 
   const onScrimDown = (e: MouseEvent) => {
     if (e.target !== e.currentTarget) return;
-    // keep focus inside, so Escape and Tab still reach the dialog
     e.preventDefault();
     if (!props.persistent) props.onClose();
   };

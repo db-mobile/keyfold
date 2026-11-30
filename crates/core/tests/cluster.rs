@@ -99,8 +99,6 @@ async fn topology_and_slots_match_the_server() {
     assert_eq!(t.primaries().count(), 3);
     assert!(t.node_count() >= 3);
 
-    // the client-side slot equals CLUSTER KEYSLOT, and the slot's primary
-    // accepts the key without a redirect
     for key in sample_keys(120)
         .iter()
         .chain([&"{tag}:a".to_string(), &"{tag}:b".to_string(), &"x{}y".to_string()])
@@ -115,7 +113,6 @@ async fn topology_and_slots_match_the_server() {
     }
     assert_eq!(key_slot(b"{tag}:a"), key_slot(b"{tag}:b"));
 
-    // CLUSTER SLOTS describes the same topology
     let seed = router.seed().clone();
     let slots = routed!(router, Hop::node(&seed), |c| c.raw(&commands::cluster_slots()).await).unwrap();
     let t2 = cluster::parse_slots(&slots, &seed.host).unwrap();
@@ -139,18 +136,15 @@ async fn commands_follow_moved_redirects() {
     let set = testing::set(key, b"1");
     routed!(router, Hop::key(key), |c| c.raw(&set).await).unwrap();
 
-    // asked at the wrong node directly, the server answers MOVED ...
     let exists = commands::exists(&[key]);
     let err = router.node(&wrong).await.unwrap().raw(&exists).await.unwrap_err();
     let r = err.redirect().expect("a MOVED reply");
     assert!(!r.ask);
     assert_eq!(r.slot, key_slot(key));
     assert_eq!(r.port, right.port);
-    // ... and the routed form follows it
     let v = routed!(router, Hop::node(&wrong), |c| c.raw(&exists).await).unwrap();
     assert_eq!(v, Value::Int(1));
 
-    // a stale slot map is corrected by the redirect
     let mut stale = Router::new(router.manager().clone(), router.manager().connect().await.unwrap(), &_caps).await;
     let mut wrong_topo = stale.topology().unwrap().clone();
     wrong_topo.moved(key_slot(key), &wrong);
@@ -174,7 +168,6 @@ async fn cluster_scan_reads_one_node_per_shard() {
     let t = router.topology().unwrap().clone();
     let replicas_online = t.shards.iter().all(|s| s.replicas().any(|r| r.online));
 
-    // replicas when they are all online, READONLY sent, one node per shard
     let plan = targets(&manager, &caps, Some(&t), ScanTarget::Auto, ScanProfile::Fast)
         .await
         .unwrap();
@@ -203,19 +196,16 @@ async fn cluster_scan_reads_one_node_per_shard() {
     );
     let index = outcome.index;
     assert_eq!(index.key_count(), 30_000);
-    // a complete generation leaves nothing to resume
     let state = index.scan_state().unwrap();
     assert!(!state.resumable(), "{state:?}");
     assert_eq!(state.cursor, 0);
 
-    // the primary target reads the primaries
     let plan = targets(&manager, &caps, Some(&t), ScanTarget::Primary, ScanProfile::Fast)
         .await
         .unwrap();
     assert!(plan.nodes.iter().all(|n| n.role == Role::Primary));
     assert_eq!(plan.nodes.len(), 3);
 
-    // stop after the first calls, then resume on the same nodes
     let index = Index::open(Location::Memory, &IndexOptions { cache_mb: 16, shards: 2 }).unwrap();
     let config = ScanConfig {
         tuning: keyfold_core::scan::CountTuning {
@@ -254,7 +244,6 @@ async fn cluster_scan_reads_one_node_per_shard() {
     let (k, _) = out.index.table_counts().unwrap();
     assert_eq!(k, 30_000);
 
-    // a different node set does not resume a stopped scan
     let plan_r = targets(&manager, &caps, Some(&t), ScanTarget::Auto, ScanProfile::Fast)
         .await
         .unwrap();
@@ -304,7 +293,6 @@ async fn cluster_writes_deletes_and_verification_span_the_nodes() {
         .index;
     assert_eq!(index.key_count(), 6000);
 
-    // single-key writes land on the owning primary
     for (i, k) in ["w:{a}", "w:{b}", "w:{c}", "w:{d}", "w:{e}"].iter().enumerate() {
         let op = Op::SetString {
             value: format!("{i}").into_bytes(),
@@ -321,7 +309,6 @@ async fn cluster_writes_deletes_and_verification_span_the_nodes() {
         .collect();
     assert!(owners.len() >= 2, "the sample keys should spread over the shards: {owners:?}");
 
-    // metadata for a window is one pipeline per node, results in order
     let names: Vec<&[u8]> = keys[..200].iter().map(|k| k.as_bytes()).chain([&b"missing:key"[..]]).collect();
     let metas = meta::fetch_routed(&mut router, &names).await.unwrap();
     assert_eq!(metas.len(), 201);
@@ -329,7 +316,6 @@ async fn cluster_writes_deletes_and_verification_span_the_nodes() {
     assert!(!metas[200].exists);
     assert!(router.group_by_node(&names).len() >= 2);
 
-    // a pattern delete: one pipeline of single-key UNLINKs per node and batch
     let plan = Plan::new(search::parse("order:*")).unwrap();
     let delete_router = Router::new(manager.clone(), manager.connect().await.unwrap(), &caps).await;
     let handle = mutate::start_delete(
@@ -352,8 +338,6 @@ async fn cluster_writes_deletes_and_verification_span_the_nodes() {
     let never = AtomicBool::new(false);
     assert_eq!(index.search_count(&plan, &never).unwrap(), Some(0));
 
-    // verification walks every primary: a key added behind the index's
-    // back on each shard is found, a stale entry removed
     let extra = ["user:x1:profile", "user:x2:profile", "user:x3:profile", "user:x4:profile"];
     for k in extra {
         let cmd = testing::set(k.as_bytes(), b"1");
@@ -372,7 +356,6 @@ async fn cluster_writes_deletes_and_verification_span_the_nodes() {
     assert_eq!(index.key_count(), 4009);
     assert_eq!(router.dbsize().await, Some(4009));
 
-    // flush reaches every primary
     router.flush(false).await.unwrap();
     assert_eq!(router.dbsize().await, Some(0));
 }
@@ -405,7 +388,6 @@ async fn the_console_routes_typed_commands_by_their_keys() {
             panic!("no keys for {line}")
         };
         assert_eq!(keys.len(), 2);
-        // read again through the browser's router, as the shell does
         for o in console::reconcile(&mut router, &keys).await.unwrap() {
             assert!(o.exists());
             mutate::write_through(&mut index, &o).unwrap();
@@ -415,7 +397,6 @@ async fn the_console_routes_typed_commands_by_their_keys() {
     assert_eq!(index.key_count(), 12);
     assert_eq!(router.dbsize().await, Some(12));
 
-    // different slots: said before anything is sent
     let args = console::split_line("MSET {a}:x 9 {b}:x 9").unwrap();
     let verdict = console.inspect(&args, false).await.unwrap();
     let err = console.run(&args, None, &verdict).await.unwrap_err();
@@ -427,7 +408,6 @@ async fn the_console_routes_typed_commands_by_their_keys() {
         Value::BulkString(b"1".to_vec())
     );
 
-    // without keys: the seed, or the node that was named
     let args = console::split_line("CLUSTER MYID").unwrap();
     let verdict = console.inspect(&args, true).await.unwrap();
     assert_eq!(verdict.action, Action::Run);
@@ -484,7 +464,6 @@ async fn cluster_subtree_scan_covers_the_prefix_on_every_shard() {
     index.add(vec![b"order:gone".to_vec()], g).unwrap();
     let sampled_users = count(&index, b"user");
 
-    // stop the subtree scan midway, then resume it from the per-node cursors
     let slow = ScanConfig {
         subtree: Some(b"order:".to_vec()),
         tuning: scan::CountTuning {
@@ -551,7 +530,6 @@ async fn pages_without_an_index_walk_every_shard() {
     let expected: HashSet<Vec<u8>> = keys.iter().map(|k| k.clone().into_bytes()).collect();
     let t = router.topology().unwrap().clone();
 
-    // right after a cluster forms a replica may not be listed as online yet
     let replicas_online = t.shards.iter().all(|s| s.replicas().any(|r| r.online));
     for target in [ScanTarget::Primary, ScanTarget::Replica] {
         if target == ScanTarget::Replica && !replicas_online {
@@ -626,7 +604,6 @@ async fn names_that_are_not_utf8_route_to_their_slot() {
     assert_eq!(key_slot(b"{\xff\x00}:a"), key_slot(b"{\xff\x00}:b\x80"));
     assert_eq!(router.dbsize().await, Some(names.len() as u64));
 
-    // one pipeline per owning node, results in the caller's order
     let lossy = String::from_utf8_lossy(&names[0]).into_owned();
     let refs: Vec<&[u8]> = names.iter().map(|k| &k[..]).chain([lossy.as_bytes()]).collect();
     let metas = meta::fetch_routed(&mut router, &refs).await.unwrap();
@@ -637,7 +614,6 @@ async fn names_that_are_not_utf8_route_to_their_slot() {
     );
     assert!(!metas[names.len()].exists);
 
-    // a rename within the hashtag's slot, then a delete
     let (from, to): (&[u8], &[u8]) = (b"{\xff\x00}:a", b"{\xff\x00}:c\xc3");
     let op = Op::Rename { to: to.to_vec() };
     let o = routed!(router, Hop::key(from), |c| mutate::apply(c, from, &op, true).await).unwrap();
@@ -686,7 +662,6 @@ async fn cluster_live_updates_come_from_every_primary() {
     .expect("all three subscriptions live");
     assert_eq!(status.borrow().nodes, 3);
 
-    // one key per shard, so each primary publishes
     let keys: Vec<String> = sample_keys(60);
     let mut touched: std::collections::BTreeSet<_> = Default::default();
     for k in &keys {

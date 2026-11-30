@@ -53,7 +53,6 @@ describe("a question of a login", () => {
     await user.click(within(dialog).getByRole("button", { name: "Continue" }));
     expect(api.connectAnswer).toHaveBeenLastCalledWith(3, ["ops", "123456"]);
 
-    // the next question starts empty; closing it declines
     api.emit("onConnectPrompt", { ...passphrase, id: 4 });
     const next = await screen.findByRole("alertdialog");
     expect(within(next).getByLabelText("Passphrase")).toHaveValue("");

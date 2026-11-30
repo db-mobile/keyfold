@@ -141,10 +141,8 @@ mod tests {
         assert!(w.answer(first, None));
         assert_eq!(rx_second.await.unwrap(), Some(vec!["s3cret".to_string()]));
         assert_eq!(rx_first.await.unwrap(), None);
-        // answered questions are gone, unknown ones never were
         assert!(!w.answer(second, None));
         assert!(!w.answer(99, None));
-        // a login that gave up no longer listens
         let (third, rx_third) = w.register();
         drop(rx_third);
         assert!(!w.answer(third, None));

@@ -9,14 +9,12 @@ pub fn matches(pattern: &[u8], s: &[u8]) -> bool {
 }
 
 fn match_at(mut p: &[u8], mut s: &[u8], depth: u32) -> bool {
-    // Guard against pathological nesting the same way the server does.
     if depth > 1000 {
         return false;
     }
     while !p.is_empty() {
         match p[0] {
             b'*' => {
-                // Collapse runs of stars; a trailing star matches the rest.
                 while p.len() > 1 && p[1] == b'*' {
                     p = &p[1..];
                 }
@@ -166,7 +164,6 @@ pub fn longest_literal(pattern: &[u8]) -> Vec<u8> {
                 } else {
                     cur.clear();
                 }
-                // skip the class
                 let (_, consumed) = match_class(&pattern[i + 1..], Some(0)).unwrap_or((false, 0));
                 i += 1 + consumed;
             }

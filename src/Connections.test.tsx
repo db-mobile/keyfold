@@ -27,7 +27,6 @@ function manager(initial: StoredProfile[] = [], orphans: OrphanIndex[] = []) {
       return Promise.resolve(saved);
     }),
     profileMove: vi.fn((id: string, up: boolean) => {
-      // as the store does: swap with the nearest connection of the same group
       const at = stored.findIndex((p) => p.id === id);
       const same = stored.map((p, i) => (p.group === stored[at].group ? i : -1)).filter((i) => i >= 0);
       const other = same[same.indexOf(at) + (up ? -1 : 1)];
@@ -95,7 +94,6 @@ describe("an empty manager", () => {
     expect(field(dialog, "Database")).toHaveValue(0);
     expect(field(dialog, /^Environment/)).toHaveValue("dev");
 
-    // the first page is the connection alone; the rest is one click away
     const tabs = within(dialog).getAllByRole("tab");
     expect(tabs.map((t) => t.textContent)).toEqual(["Connection", "TLS", "SSH tunnel", "Index and scan"]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
@@ -123,7 +121,6 @@ describe("an empty manager", () => {
     await user.type(field(dialog, "SSH host"), "bastion");
     expect(within(dialog).getByRole("tab", { name: "SSH tunnel, on" })).toBeInTheDocument();
 
-    // back and forth: nothing typed is lost
     await openPage(user, dialog, "Connection");
     expect(field(dialog, "Name")).toHaveValue("Orders");
     await openPage(user, dialog, "TLS, on");
@@ -143,7 +140,6 @@ describe("an empty manager", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("the SSH tunnel needs a user name");
     expect(within(dialog).getByRole("tabpanel", { name: "SSH tunnel" })).toBeInTheDocument();
-    // an error that names no page leaves the editor where it is
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("a connection needs a name");
     expect(within(dialog).getByRole("tabpanel", { name: "SSH tunnel" })).toBeInTheDocument();
@@ -174,7 +170,6 @@ describe("groups and order", () => {
     await user.click(within(menu).getByRole("menuitem", { name: "Move down" }));
     expect(api.profileMove).toHaveBeenCalledExactlyOnceWith("a", false);
     await waitFor(() => expect(names(screen.getByRole("list", { name: "Stored connections" }))).toEqual(["Beta", "Alpha"]));
-    // the other group did not change, and Alpha is now the last of its own
     expect(names(screen.getByRole("list", { name: "Shop" }))).toEqual(["Xenon", "Ytterbium"]);
     expect(within(await openMenu(user, "Alpha")).getByRole("menuitem", { name: "Move down" })).toBeDisabled();
   });
@@ -186,7 +181,6 @@ describe("groups and order", () => {
     await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
     await waitFor(() => expect(names(screen.getByRole("list", { name: "Shop" }))).toEqual(["Ytterbium", "Xenon"]));
     await waitFor(() => expect(screen.getByRole("listitem", { name: "Ytterbium" })).toHaveFocus());
-    // at the top of its group nothing more happens, and plain arrows are left alone
     await user.keyboard("{Alt>}{ArrowUp}{/Alt}{ArrowDown}");
     expect(api.profileMove).toHaveBeenCalledTimes(1);
   });
@@ -197,7 +191,6 @@ describe("groups and order", () => {
     const dialog = await editor();
     expect(api.profileDuplicate).toHaveBeenCalledExactlyOnceWith("a");
     expect(field(dialog, "Name")).toHaveValue("Alpha (copy)");
-    // the copy is stored already: it is in the list behind the dialog, after its original and without an index
     expect(names(screen.getByRole("list", { name: "Stored connections" }))).toEqual(["Alpha", "Alpha (copy)", "Beta"]);
     await user.clear(field(dialog, "Name"));
     await user.type(field(dialog, "Name"), "Alpha staging");
@@ -237,7 +230,6 @@ describe("export and import", () => {
     expect(api.profilesExport).toHaveBeenLastCalledWith(null);
     expect(await screen.findByText(/^Exported 2 connections to \/home\/me\/keyfold-connections\.json, without passwords/)).toBeInTheDocument();
 
-    // one connection; the dialog is closed this time, and nothing is said
     await user.click(within(await openMenu(user, "Beta")).getByRole("menuitem", { name: "Export…" }));
     expect(api.profilesExport).toHaveBeenLastCalledWith(["b"]);
     expect(screen.queryByText(/^Exported 1 connection /)).not.toBeInTheDocument();
@@ -251,7 +243,6 @@ describe("export and import", () => {
 
   it("lists what an import added and keeps what it left out on screen", async () => {
     const { api, user } = manager([storedProfile({ id: "a", name: "Alpha" })]);
-    // what the backend holds once the file is read
     api.profilesList.mockImplementation(() => Promise.resolve([storedProfile({ id: "a", name: "Alpha" }), storedProfile({ id: "n", name: "Orders", group: "Shop" })]));
     api.profilesImport.mockResolvedValueOnce({ path: "/tmp/team.json", added: 1, skipped: [{ name: "Legacy", reason: "unknown tag \"qa\"" }] }).mockResolvedValueOnce(null);
     await user.click(within(await headerMenu(user)).getByRole("menuitem", { name: "Import…" }));
@@ -259,7 +250,6 @@ describe("export and import", () => {
     expect(await screen.findByText(/^Imported 1 connection;/)).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent('Not imported: 1 connection from /tmp/team.json: Legacy (unknown tag "qa")');
 
-    // a closed dialog changes nothing, not even the message
     await user.click(within(await headerMenu(user)).getByRole("menuitem", { name: "Import…" }));
     await waitFor(() => expect(api.profilesImport).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("alert")).toHaveTextContent("Legacy");
@@ -315,7 +305,6 @@ describe("the editor", () => {
     expect([password, sshSecret]).toEqual([null, null]);
     expect(onConnectProfile).not.toHaveBeenCalled();
 
-    // the list shows the new connection
     expect(await screen.findByText("Orders")).toBeInTheDocument();
     expect(screen.getByText("orders.internal:6400/0")).toBeInTheDocument();
   });
@@ -337,7 +326,6 @@ describe("the editor", () => {
     expect(field(dialog, "Username")).toHaveValue("app");
     expect(field(dialog, "Password")).toHaveValue("s3cret");
     expect(field(dialog, "Fill from a URL")).toHaveValue("");
-    // a rediss:// URL switched TLS on, which the switcher shows without leaving the page
     expect(within(dialog).getByRole("tab", { name: "TLS, on" })).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
@@ -415,26 +403,22 @@ describe("the editor", () => {
     await openPage(user, dialog, "Connection");
     await user.selectOptions(field(dialog, "Connect over"), "socket");
     expect(within(dialog).queryByLabelText("Host")).not.toBeInTheDocument();
-    // TLS went off with the choice of a socket, and neither it nor the tunnel can be switched on
     await openPage(user, dialog, "TLS");
     expect(within(dialog).getByRole("switch", { name: "TLS" })).toBeDisabled();
     expect(within(dialog).getByRole("switch", { name: "TLS" })).not.toBeChecked();
     await openPage(user, dialog, "SSH tunnel");
     expect(within(dialog).getByRole("switch", { name: /^SSH tunnel/ })).toBeDisabled();
 
-    // an empty path is caught before anything is sent
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(await within(dialog).findByText("Enter the path of the socket.")).toBeInTheDocument();
     expect(api.profileSave).not.toHaveBeenCalled();
 
-    // the empty path is on the first page, and the editor went back to it
     await user.type(field(dialog, "Socket"), "/run/valkey/valkey.sock");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
     expect(api.profileSave.mock.calls[0][0]).toMatchObject({ socket: "/run/valkey/valkey.sock", tls: false, ssh: null });
     expect(await screen.findByText("/run/valkey/valkey.sock/0")).toBeInTheDocument();
 
-    // back to TCP: the host that was there is still there
     await user.click(within(await openMenu(user, "Local")).getByRole("menuitem", { name: "Edit…" }));
     const again = await editor();
     await user.selectOptions(field(again, "Connect over"), "tcp");
@@ -459,7 +443,6 @@ describe("the editor", () => {
     expect([input.socket, password, sshSecret, sentinelSecret]).toEqual([null, null, null, "watchers"]);
     expect(await screen.findByText("orders (sentinel)/0")).toBeInTheDocument();
 
-    // TLS and the tunnel stay available, and TCP brings the sentinels back when chosen again
     await user.click(within(await openMenu(user, "Orders")).getByRole("menuitem", { name: "Edit…" }));
     const again = await editor();
     expect(field(again, "Sentinels")).toHaveValue("s1.internal:26379, s2.internal:26379, s3.internal");
@@ -482,12 +465,10 @@ describe("the editor", () => {
     await user.type(field(dialog, "Host"), "other.internal");
     await user.click(within(dialog).getByRole("button", { name: "Test" }));
     expect(await within(dialog).findByRole("status")).toHaveTextContent("Valkey 9.1.2, standalone primary, 3,204,118 keys, 1 replica, 14 ms");
-    // the unsaved host, and the stored password left to the backend
     const [input, password, sshSecret, sentinelSecret] = api.profileTest.mock.calls[0];
     expect([input.id, input.host, password, sshSecret, sentinelSecret]).toEqual(["a", "other.internal", null, null, null]);
     expect(api.profileSave).not.toHaveBeenCalled();
 
-    // a change makes the result stale; a typed password is what the next test uses
     await user.type(field(dialog, "Password"), "guess");
     await user.type(field(dialog, "Username"), "app");
     expect(within(dialog).queryByRole("status")).not.toBeInTheDocument();
@@ -495,7 +476,6 @@ describe("the editor", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("WRONGPASS");
     expect(api.profileTest.mock.calls[1][1]).toBe("guess");
     expect(within(dialog).queryByRole("status")).not.toBeInTheDocument();
-    // the editor is still open and nothing was stored
     expect(within(dialog).getByRole("button", { name: "Save" })).toBeEnabled();
     expect(api.profileSave).not.toHaveBeenCalled();
   });
@@ -529,7 +509,6 @@ describe("the editor", () => {
     await user.click(within(dialog).getByRole("button", { name: "Choose the ca file" }));
     await waitFor(() => expect(field(dialog, "CA file")).toHaveValue("/etc/ssl/private-ca.pem"));
     expect(api.chooseFile).toHaveBeenLastCalledWith("CA file");
-    // closed without a choice
     await user.click(within(dialog).getByRole("button", { name: "Choose the ca file" }));
     await waitFor(() => expect(api.chooseFile).toHaveBeenCalledTimes(2));
     expect(field(dialog, "CA file")).toHaveValue("/etc/ssl/private-ca.pem");
@@ -586,7 +565,6 @@ describe("the editor", () => {
     await user.selectOptions(field(dialog, "Log in with"), "key");
     await user.type(field(dialog, "Key file"), "~/.ssh/id_ed25519");
     await user.type(field(dialog, "Certificate"), "~/.ssh/prod-cert.pub");
-    // no user: the configuration file is asked, so that is allowed
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.profileSave).toHaveBeenCalledTimes(1));
     expect(api.profileSave.mock.calls[0][0].ssh).toEqual({
@@ -627,7 +605,6 @@ describe("stored connections", () => {
     let finish = () => {};
     onConnectProfile.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
     await screen.findByText("Cache");
-    // the rows come first; the last Connect button is the one of "Connect by URL"
     await user.click(screen.getAllByRole("button", { name: "Connect" })[0]);
 
     expect(onConnectProfile).toHaveBeenCalledWith("11111111-1111-4111-8111-111111111111");

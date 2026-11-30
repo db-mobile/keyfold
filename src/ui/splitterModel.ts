@@ -28,7 +28,6 @@ export function createSplitterModel() {
     try {
       localStorage.setItem(KEY, String(Math.round(width)));
     } catch {
-      // the width then lasts for this run only
     }
   };
   set(width);

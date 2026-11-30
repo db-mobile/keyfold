@@ -169,7 +169,6 @@ impl Workers {
         let batch = Arc::new(batch);
         let seq = self.seq + 1;
 
-        // phase 1: keys, committed with the cursor
         let (tx, rx) = channel();
         self.keys
             .send(KeysJob::Merge {
@@ -188,15 +187,12 @@ impl Workers {
         self.seq = seq;
         let t_keys = t0.elapsed();
 
-        // phase 2: deltas, while the shards may still work on the previous merge
         let entries = ingest::build_entries(&batch, &new_idx, delimiter, self.shards.len(), 1);
         let t_build = t0.elapsed() - t_keys;
 
-        // close the previous merge on the shards before opening this one
         self.finish_pending(delimiter)?;
         let t_wait = t0.elapsed() - t_keys - t_build;
 
-        // phase 3: node rows, all shards at once, left open
         let mut replies = Vec::with_capacity(self.shards.len());
         for (s, e) in self.shards.iter().zip(entries) {
             let (tx, rx) = channel();
@@ -302,8 +298,8 @@ impl Workers {
 }
 
 /// Bytes SQLite currently holds in page caches and other allocations.
+/// The unsafe call reads a global counter and takes no pointers.
 pub fn sqlite_memory_used() -> u64 {
-    // SAFETY: a plain query of a global counter, no pointers involved.
     unsafe { rusqlite::ffi::sqlite3_memory_used().max(0) as u64 }
 }
 

@@ -20,7 +20,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MEMBERS = ['src-tauri', 'crates/core', 'crates/cli']
 
-
 def check(tag):
     workspace = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['package']['version']
     package = json.loads((ROOT / 'package.json').read_text())['version']
@@ -36,7 +35,6 @@ def check(tag):
     if tag is not None:
         assert tag == f'v{workspace}', f'tag {tag} does not match version {workspace} (expected v{workspace})'
     print(f'Version {workspace} agrees across package.json, the Cargo workspace and tauri.conf.json.')
-
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])

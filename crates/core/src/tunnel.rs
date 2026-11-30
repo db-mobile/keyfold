@@ -180,7 +180,6 @@ pub fn trust_host_key(file: &Path, key: &HostKey) -> Result<()> {
         )));
     }
     let public = keys::PublicKey::from_openssh(&key.openssh).map_err(|e| Error::Tunnel(format!("not a public key: {e}")))?;
-    // host keys another local user could add to would defeat the check
     if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
         crate::private::create_dir(dir)?;
     }
@@ -252,7 +251,6 @@ pub fn forget_host_key(file: &Path, host: &str, port: u16) -> Result<bool> {
     if !out.is_empty() {
         out.push('\n');
     }
-    // written in place: the file keeps the permissions it was created with
     std::fs::write(file, out).map_err(Error::Io)?;
     Ok(true)
 }
@@ -272,7 +270,6 @@ impl client::Handler for Verifier {
     async fn check_server_key(&mut self, server_public_key: &PublicKeyOrCertificate) -> std::result::Result<bool, Self::Error> {
         let key = server_public_key.public_key();
         let mut changed = false;
-        // the user's own file first, then the app's; a file that is missing is no match
         let user_file = keys::check_known_hosts(&self.host, self.port, &key);
         let app_file = match &self.known_hosts {
             Some(path) if path.exists() => keys::check_known_hosts_path(&self.host, self.port, &key, path),
@@ -451,8 +448,6 @@ impl Tunnel {
                 keepalive_interval: Some(Duration::from_secs(30)),
                 ..Default::default()
             });
-            // the first hop is a socket; every further one is a channel of
-            // the hop before, so its name is resolved there
             let connect = async {
                 match (chain.last(), &through) {
                     (Some(previous), Some(via)) => {
@@ -474,7 +469,6 @@ impl Tunnel {
                 }
                 Ok(Err(e)) => return Err(e),
                 Ok(Ok(Err(e))) => {
-                    // the handshake stopped at the host key: say which key
                     if let Some(key) = refused.lock().ok().and_then(|mut k| k.take()) {
                         return Err(Error::HostKey(Box::new(key)));
                     }
@@ -509,7 +503,6 @@ impl Tunnel {
             }
             SshAuth::Interactive => self.interactive_login(session, hop, at).await,
             SshAuth::Default { identities, certificate } => {
-                // no agent, or one without a key the server takes, is not an error here
                 match agent_login(session, &hop.user, at).await {
                     Ok(true) => return Ok(true),
                     Ok(false) => {}
@@ -517,8 +510,6 @@ impl Tunnel {
                 }
                 let can_ask = self.prompter.lock().is_ok_and(|p| p.is_some());
                 for path in identities {
-                    // a key that cannot be opened (no one to ask for its
-                    // passphrase, or the user declined) is passed over
                     let key = match self.load_key(path, None, at).await {
                         Ok(key) => key,
                         Err(e) => {
@@ -603,7 +594,6 @@ impl Tunnel {
             .authenticate_keyboard_interactive_start(&hop.user, None)
             .await
             .map_err(failed)?;
-        // a server that never stops asking is not one to wait for
         for _ in 0..16 {
             let (name, instructions, prompts) = match reply {
                 Reply::Success => return Ok(true),
@@ -614,7 +604,6 @@ impl Tunnel {
                     prompts,
                 } => (name, instructions, prompts),
             };
-            // a round without prompts only wants to be acknowledged
             let answers = if prompts.is_empty() {
                 Vec::new()
             } else {
@@ -668,7 +657,6 @@ impl Tunnel {
     /// this returns, so an address the bastion cannot reach is an error
     /// here and not a connection that hangs.
     pub async fn forward(&self, host: &str, port: u16) -> Result<SocketAddr> {
-        // a redirect names an IPv6 host in brackets
         let host = host.trim_start_matches('[').trim_end_matches(']');
         let via = format!("{}:{}", self.config.host, self.config.port);
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(Error::Io)?;
@@ -679,7 +667,6 @@ impl Tunnel {
             .channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", u32::from(local.port()))
             .await;
         if channel.is_err() && session.is_closed() {
-            // the session died since it was last used: one new login
             session = self.session().await?;
             channel = session
                 .bastion()
@@ -689,7 +676,6 @@ impl Tunnel {
         let channel = channel.map_err(|e| tunnel_err(&format!("{host}:{port} could not be reached through {via}"), e))?;
         self.forwards.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {
-            // one connection, from this process, then the port is closed
             let accepted = tokio::time::timeout(ACCEPT_TIMEOUT, listener.accept()).await;
             drop(listener);
             let Ok(Ok((mut socket, _))) = accepted else { return };
@@ -743,7 +729,6 @@ impl redis::io::AsyncDNSResolver for TunnelResolver {
         Box::pin(async move {
             match self.0.forward(host, port).await {
                 Ok(addr) => Ok(Box::new(std::iter::once(addr)) as Box<dyn Iterator<Item = SocketAddr> + Send>),
-                // a transport error to the client crate: no RESP2 retry, and the router reconnects once
                 Err(e) => Err(redis::RedisError::from(std::io::Error::other(e.to_string()))),
             }
         })
@@ -798,7 +783,6 @@ mod tests {
         let public = keys::PublicKey::from_openssh(&key.openssh).unwrap();
         assert!(keys::check_known_hosts_path("bastion", 22, &public, &file).unwrap());
 
-        // the file is listed and a host can be taken out again
         let other = HostKey {
             host: "gate.example".into(),
             port: 2222,

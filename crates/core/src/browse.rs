@@ -124,7 +124,6 @@ impl Pager {
             let (next, batch) = match reply {
                 Ok(r) => r,
                 Err(e) => {
-                    // what this page had gathered is served by the next one
                     for k in keys.into_iter().rev() {
                         self.buffer.push_front(k);
                     }
@@ -135,7 +134,6 @@ impl Pager {
             self.calls += 1;
             self.examined += count as u64;
             for k in batch {
-                // SCAN may return a key more than once
                 if !seen.insert(k.clone()) {
                     continue;
                 }

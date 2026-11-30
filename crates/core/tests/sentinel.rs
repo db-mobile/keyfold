@@ -33,7 +33,6 @@ async fn profile() -> Option<(Profile, tokio::sync::MutexGuard<'static, ()>)> {
             }
         })
         .collect();
-    // host and port of the profile are not an address; the sentinels have it
     let mut p = Profile::from_url(&format!("redis://{master}/0")).unwrap();
     p.sentinel = Some(SentinelConfig {
         master,
@@ -53,7 +52,6 @@ async fn the_primary_is_found_past_a_dead_sentinel() {
     assert_eq!(manager.primary().as_ref(), Some(conn.addr()));
     let caps = capability::probe(&mut conn, 0).await.unwrap();
     assert_eq!(caps.role, "master");
-    // the replica is where every standalone primary lists it
     assert_eq!(caps.replicas.len(), 1, "{:?}", caps.replicas);
     assert_ne!(&caps.replicas[0].addr, conn.addr());
 }
@@ -80,7 +78,6 @@ async fn what_the_sentinels_cannot_answer_is_said_plainly() {
     none.sentinel.as_mut().unwrap().nodes.clear();
     assert!(matches!(ConnectionManager::new(none).connect().await, Err(Error::Config(_))));
 
-    // a sentinel entered as if it were the server
     let live = &config.nodes[1];
     let mut direct = Profile::from_url(&format!("redis://{}:{}/0", live.host, live.port)).unwrap();
     direct.password = config.password.clone();
@@ -105,8 +102,6 @@ async fn a_write_after_a_failover_lands_on_the_new_primary() {
     let live = &config.nodes[1];
     let mut sentinel_conn = manager.connect_sentinel(live).await.unwrap();
     sentinel_conn.raw(&testing::sentinel_failover(&config.master)).await.unwrap();
-    // wait until the sentinels name the other node and the old primary has
-    // been told to follow it; until then it would still take the write
     let mut demoted = false;
     for _ in 0..200 {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -122,12 +117,9 @@ async fn a_write_after_a_failover_lands_on_the_new_primary() {
     }
     assert!(demoted, "the failover did not complete");
 
-    // the router still holds a connection to the demoted node: its READONLY
-    // answer makes it ask the sentinels and retry there
     routed!(router, Hop::key(b"sentinel:test"), |c| c.raw(&set(b"after")).await).unwrap();
     assert_ne!(router.seed(), &old);
     assert_eq!(manager.primary().as_ref(), Some(router.seed()));
-    // and a fresh connect goes straight to the new primary
     let mut fresh = manager.connect().await.unwrap();
     assert_eq!(fresh.addr(), router.seed());
     assert_eq!(fresh.raw(&commands::dbsize()).await.unwrap(), redis::Value::Int(1));

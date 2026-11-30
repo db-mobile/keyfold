@@ -62,7 +62,6 @@ pub struct NodeAddr {
 
 impl fmt::Display for NodeAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // port 0 is a Unix socket; its path is the whole address
         if self.port == 0 {
             return f.write_str(&self.host);
         }
@@ -387,18 +386,14 @@ mod tests {
 
     #[test]
     fn slots_match_the_reference_values() {
-        // values from the cluster specification and `CLUSTER KEYSLOT`
         assert_eq!(crc16(b"123456789"), 0x31C3);
         assert_eq!(key_slot(b"foo"), 12182);
         assert_eq!(key_slot(b"bar"), 5061);
         assert_eq!(key_slot(b"{user1000}.following"), key_slot(b"user1000"));
         assert_eq!(key_slot(b"{user1000}.followers"), key_slot(b"user1000"));
-        // an empty hashtag means the whole key is hashed
         assert_eq!(key_slot(b"foo{}{bar}"), crc16(b"foo{}{bar}") % 16384);
-        // only the first opening brace counts
         assert_eq!(key_slot(b"foo{{bar}}zap"), key_slot(b"{bar"));
         assert_eq!(key_slot(b"foo{bar}{zap}"), key_slot(b"bar"));
-        // an unclosed brace hashes the whole key
         assert_eq!(key_slot(b"foo{bar"), crc16(b"foo{bar") % 16384);
     }
 
@@ -440,7 +435,6 @@ mod tests {
         assert_eq!(t.primary_for_slot(100).unwrap().id, "a");
         assert_eq!(t.unassigned_slots(), 16384 - 5461 - 5462 - 384);
 
-        // RESP2: maps come as flat arrays, endpoints may be unknown
         let flat = Value::Array(vec![Value::Array(vec![
             bulk("slots"),
             Value::Array(vec![bulk("0"), bulk("16383")]),
@@ -494,10 +488,8 @@ mod tests {
         let both = node(&[("port", 6379), ("tls-port", 6380)]);
         assert_eq!(port(&both, false), 6379);
         assert_eq!(port(&both, true), 6380);
-        // a node with one kind only is listed with it either way
         assert_eq!(port(&node(&[("tls-port", 6380)]), false), 6380);
         assert_eq!(port(&node(&[("port", 6379)]), true), 6379);
-        // a disabled plain port is reported as 0
         assert_eq!(port(&node(&[("port", 0), ("tls-port", 6380)]), false), 6380);
     }
 
@@ -540,7 +532,6 @@ mod tests {
         assert_eq!(t.primary_for_slot(4).unwrap().id, "a");
         assert_eq!(t.primary_for_slot(6).unwrap().id, "a");
         assert_eq!(t.shard_for_slot(4).unwrap().slots, vec![(0, 4), (6, 10)]);
-        // an unknown node gets a shard of its own
         let c = NodeAddr { host: "h".into(), port: 3 };
         t.moved(15, &c);
         assert_eq!(t.primary_for_slot(15).unwrap().addr, c);

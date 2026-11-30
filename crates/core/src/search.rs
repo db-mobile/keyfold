@@ -243,7 +243,6 @@ fn glob_to_like(pattern: &[u8]) -> Vec<u8> {
             }
             b'[' => {
                 out.push(b'_');
-                // skip to the closing bracket (or the end of the pattern)
                 let mut j = i + 1;
                 if pattern.get(j) == Some(&b'^') {
                     j += 1;
@@ -287,7 +286,6 @@ fn regex_prefix(source: &str) -> Vec<u8> {
             },
             '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '$' => break,
             _ => {
-                // a quantifier after this char would make it optional
                 if matches!(chars.peek(), Some('*' | '?' | '{')) {
                     break;
                 }
@@ -352,8 +350,6 @@ pub async fn verify(
     let started = Instant::now();
     let mut report = VerifyReport::default();
     let mut server: HashSet<Vec<u8>> = HashSet::new();
-    // Every primary is walked (one for a standalone server); the walk is
-    // complete only when each node's cursor came back to 0.
     let mut all_complete = true;
     for addr in router.primaries() {
         if report.truncated {
@@ -456,17 +452,14 @@ mod tests {
 
     #[test]
     fn a_prefix_query_matches_only_keys_under_those_bytes() {
-        // glob characters in a key name are not a pattern
         let q = Query::prefix(b"a*b:");
         assert_eq!((q.mode, &q.term[..]), (Mode::Glob, &b"a\\*b:*"[..]));
         let p = Plan::new(q).unwrap();
         assert_eq!(p.lo, b"a*b:");
         assert!(p.matcher.matches(b"a*b:1") && p.matcher.matches(b"a*b:"));
         assert!(!p.matcher.matches(b"aXb:1") && !p.matcher.matches(b"a*b"));
-        // the typed pattern with the same text is wider
         assert!(Plan::new(parse("a*b:*")).unwrap().matcher.matches(b"aXb:1"));
 
-        // names that are not UTF-8, and nothing is trimmed
         let p = Plan::new(Query::prefix(b" bin:\xff\\[")).unwrap();
         assert_eq!(p.lo, b" bin:\xff\\[");
         assert!(p.matcher.matches(b" bin:\xff\\[\x00"));

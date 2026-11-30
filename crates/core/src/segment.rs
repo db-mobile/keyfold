@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(classify(b"1700000000"), SegClass::Numeric);
         assert_eq!(classify(b"2024-03-15"), SegClass::Date);
         assert_eq!(classify(b"2024-03-15T10:00"), SegClass::Date);
-        assert_eq!(classify(b"2024-13-01"), SegClass::Opaque); // invalid month, falls through to opaque
+        assert_eq!(classify(b"2024-13-01"), SegClass::Opaque);
         assert_eq!(classify(b"sess_A1b2C3d4"), SegClass::Opaque);
         assert_eq!(classify(b"abcdefgh1"), SegClass::Opaque);
         assert_eq!(classify(b"abcdefgh"), SegClass::Literal);

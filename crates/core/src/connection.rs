@@ -208,7 +208,6 @@ impl TlsFiles {
 /// Id of a profile that exists only as a URL (CLI, quick connect).
 fn url_id(host: &str, port: u16, db: i64) -> String {
     if port == 0 {
-        // a socket path: a folder name must not contain its separators
         let path: String = host
             .chars()
             .map(|c| {
@@ -319,7 +318,6 @@ impl Profile {
         } else {
             ConnectionAddr::Tcp(node.host.clone(), node.port)
         };
-        // a sentinel has no databases and its own users
         let sentinel = self.sentinel.as_ref().filter(|_| peer == Peer::Sentinel);
         let (db, username, password) = match sentinel {
             Some(s) => (0, &s.username, &s.password),
@@ -466,8 +464,6 @@ impl ConnectionManager {
             .set_connection_timeout(Some(self.connect_timeout))
             .set_response_timeout(Some(self.response_timeout));
         if let Some(tunnel) = &self.tunnel {
-            // log in first, so a refused host key or a wrong password is
-            // reported as what it is and not as a failed connect
             tunnel.ensure().await?;
             config = config
                 .set_connection_timeout(Some(self.connect_timeout.max(Duration::from_secs(15))))
@@ -517,8 +513,6 @@ impl ConnectionManager {
             if !cfg!(unix) {
                 return Err(Error::Config("Unix sockets need a Unix system".into()));
             }
-            // a socket is a file on this machine: there is nothing for TLS
-            // to verify, and a tunnel would look for it on the bastion
             if self.profile.tls {
                 return Err(Error::Config("a Unix socket takes no TLS".into()));
             }
@@ -527,9 +521,6 @@ impl ConnectionManager {
             }
         }
         if self.profile.tls {
-            // rustls takes its crypto provider from the process; without
-            // one the first handshake panics. An error only says that one
-            // is installed already.
             let _ = rustls::crypto::ring::default_provider().install_default();
         }
         let info = self.profile.connection_info(protocol, node, peer);
@@ -671,7 +662,6 @@ mod tests {
             (7, "db.example_6380_7", "db.example:6380/7")
         );
         assert_eq!(other.password, p.password);
-        // a stored profile has its own id and name; both survive a switch
         let stored = Profile {
             id: "6f1c0c0e-0000-4000-8000-000000000001".into(),
             name: "orders".into(),
@@ -696,7 +686,6 @@ mod tests {
         assert_eq!((p.port, p.db, p.tls), (0, 2, false));
         assert_eq!(p.addr().to_string(), "/run/valkey/valkey.sock");
         assert_eq!(p.name, "/run/valkey/valkey.sock/2");
-        // the index folder is one path component
         assert_eq!(p.id, "unix_run_valkey_valkey.sock_2");
         let other = p.with_db(0);
         assert_eq!(
@@ -705,7 +694,6 @@ mod tests {
         );
         assert!(Profile::from_url("redis+unix:///tmp/r.sock").unwrap().socket.is_some());
 
-        // only the profile's own node is the socket; an announced node is TCP
         let own = p.connection_info(ProtocolVersion::RESP3, &p.addr(), Peer::Server);
         assert!(matches!(own.addr(), ConnectionAddr::Unix(_)));
         let replica = NodeAddr {

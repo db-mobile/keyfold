@@ -392,7 +392,6 @@ export function createEditorModel(props: EditorProps) {
     error,
     busy,
     title: () => (d().id ? `Edit ${props.draft.name}` : "New connection"),
-    // the pages; one whose feature is switched on says so in the switcher
     pages: (): { id: EditorPage; label: string; on: boolean; spoken: string }[] => [
       { id: "connection", label: "Connection", on: false, spoken: "Connection" },
       { id: "tls", label: "TLS", on: d().tls, spoken: d().tls ? "TLS, on" : "TLS" },
@@ -407,7 +406,6 @@ export function createEditorModel(props: EditorProps) {
     canForget: () => d().passwordSaved && password() === "",
     passwordHint: () => (d().passwordSaved ? "Unchanged, in the OS keychain" : "None"),
     tlsInsecure: () => d().tls && d().tlsInsecure,
-    // a socket is a file on this machine: TLS and the tunnel are off and locked
     over: () => (d().socket !== null ? "socket" : d().sentinel !== null ? "sentinel" : "tcp"),
     overSocket: () => d().socket !== null,
     overSentinel: () => d().socket === null && d().sentinel !== null,
@@ -418,7 +416,6 @@ export function createEditorModel(props: EditorProps) {
           ? { socket: "", sentinel: null, tls: false, tlsInsecure: false, ssh: null }
           : { socket: null, sentinel: over === "sentinel" ? sentinelDraft : null },
       ),
-    // sentinels: the server's host and port stay in the draft for a switch back
     sentinel: () => d().sentinel ?? sentinelDraft,
     sentinelNodes,
     sentinelSecret,
@@ -438,7 +435,6 @@ export function createEditorModel(props: EditorProps) {
     scanProfile: () => d().scanProfile ?? "",
     indexMode: () => d().indexMode ?? "",
 
-    // the SSH tunnel: its fields stay in place while it is off, so the dialog keeps its size
     sshOn: () => d().ssh !== null,
     sshOff: () => d().ssh === null,
     ssh: () => d().ssh ?? sshDraft,
@@ -449,14 +445,12 @@ export function createEditorModel(props: EditorProps) {
     setSshPort: (port: string) => setSsh({ port: port.trim() === "" ? null : Number(port) }),
     setSshCertPath: (certPath: string) => setSsh({ certPath: certPath || null }),
     setSshJump: (jump: string) => setSsh({ jump: jump || null }),
-    // the desktop's file dialog fills a path field; closing it changes nothing
     chooseTlsCa: () => choose("CA file", (ca) => set({ tlsFiles: { ...d().tlsFiles, ca } })),
     chooseTlsCert: () => choose("Client certificate", (cert) => set({ tlsFiles: { ...d().tlsFiles, cert } })),
     chooseTlsKey: () => choose("Client key", (key) => set({ tlsFiles: { ...d().tlsFiles, key } })),
     chooseSshKey: () => choose("SSH key file", (keyPath) => setSsh({ keyPath })),
     chooseSshCert: () => choose("SSH certificate", (certPath) => setSsh({ certPath })),
     setSshUseConfig: (useConfig: boolean) => setSsh({ useConfig }),
-    // what the configuration file can fill in is said in the empty field
     sshPortHint: () => ((d().ssh ?? sshDraft).useConfig ? "Config, 22" : "22"),
     sshUserHint: () => ((d().ssh ?? sshDraft).useConfig ? "Config, or yours" : ""),
     sshHostHint: () => ((d().ssh ?? sshDraft).useConfig ? "Host or alias" : "bastion.example"),
@@ -469,7 +463,6 @@ export function createEditorModel(props: EditorProps) {
     sshUsesKey: () => (d().ssh ?? sshDraft).auth === "key",
     sshNeedsSecret: () => d().ssh !== null && keepsSecret(d().ssh ?? sshDraft),
     sshSecretLabel: () => ((d().ssh ?? sshDraft).auth === "key" ? "Key passphrase" : "SSH password"),
-    // a secret that is not stored is asked for when the tunnel logs in
     sshSecretHint: () => (d().sshSecretSaved ? "Unchanged, in the OS keychain" : (d().ssh ?? sshDraft).auth === "key" ? "Asked for if the key has one" : "Asked for at login"),
     canForgetSsh: () => d().sshSecretSaved && sshSecret() === "" && d().ssh !== null && keepsSecret(d().ssh ?? sshDraft),
     setIndexMode: (value: string) => set({ indexMode: (value || null) as IndexMode | null }),
@@ -485,7 +478,6 @@ export function createEditorModel(props: EditorProps) {
     setUsername: (username: string) => set({ username: username || null }),
     setTls: (tls: boolean) => set({ tls, tlsInsecure: tls && d().tlsInsecure }),
     setTlsInsecure: (tlsInsecure: boolean) => set({ tlsInsecure }),
-    // the paths stay in the draft while TLS is off; the backend drops them on save
     tlsOff: () => !d().tls,
     setTlsCa: (ca: string) => set({ tlsFiles: { ...d().tlsFiles, ca: ca || null } }),
     setTlsCert: (cert: string) => set({ tlsFiles: { ...d().tlsFiles, cert: cert || null } }),

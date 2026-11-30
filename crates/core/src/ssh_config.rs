@@ -68,7 +68,6 @@ fn apply(text: &str, alias: &str, places: &Places, mut active: bool, out: &mut H
         let Some((key, value)) = split(line) else { continue };
         match key.as_str() {
             "host" => active = host_matches(&words(&value), alias),
-            // only the condition that needs nothing evaluated
             "match" => active = value.trim().eq_ignore_ascii_case("all"),
             _ if !active => {}
             "include" => {
@@ -101,8 +100,6 @@ fn apply(text: &str, alias: &str, places: &Places, mut active: bool, out: &mut H
                     out.certificate_file = Some(path(&value, places.home));
                 }
             }
-            // ProxyJump and ProxyCommand are two spellings of one setting:
-            // whichever comes first decides, and `none` decides "direct"
             "proxyjump" if !out.proxy_command => first(&mut out.proxy_jump, value),
             "proxycommand" if out.proxy_jump.is_none() && !out.proxy_command => {
                 if value.eq_ignore_ascii_case("none") {
@@ -262,7 +259,6 @@ fn parse_host(text: &str) -> Result<(Option<String>, String, Option<u16>)> {
     let (host, port) = match rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
         Some((host, after)) => (host, after.strip_prefix(':')),
         None => match rest.rsplit_once(':') {
-            // more than one colon and no brackets: a bare IPv6 address
             Some((h, _)) if h.contains(':') => (rest, None),
             Some((h, p)) => (h, Some(p)),
             None => (rest, None),
@@ -366,9 +362,6 @@ fn hop(alias: &str, user: Option<String>, port: Option<u16>, auth: Option<SshAut
         }
     };
     let auth = match auth {
-        // "the agent" is what a connection says when it names no key; with
-        // a configuration file that means "as ssh would": the agent, then
-        // the keys the file names
         Some(SshAuth::Agent) if local.file.is_some() => SshAuth::Default {
             identities: identities(),
             certificate: found.certificate_file.clone(),
@@ -498,20 +491,16 @@ Host * !inner
         );
         assert_eq!(l.lookup("bastion-eu").unwrap().port, Some(2222));
 
-        // an included file is read where the Include stands, files in name order
         let w = l.lookup("work-1").unwrap();
         assert_eq!((w.user.as_deref(), w.port), (Some("worker"), Some(2400)));
         assert_eq!(w.host_name.as_deref(), Some("work-1.work.example"));
 
-        // `Match all` applies, any other Match block is skipped; `Host *` last
         let other = l.lookup("somewhere").unwrap();
         assert_eq!((other.user.as_deref(), other.port), (Some("fallback"), Some(2022)));
-        // a negated pattern takes the host out of the block
         assert_eq!(l.lookup("inner").unwrap().port, None);
         assert!(l.lookup("legacy").unwrap().proxy_command);
         assert!(!l.lookup("direct").unwrap().proxy_command);
 
-        // no file says nothing
         let none = lookup("bastion", &home.path().join("no-such-file"), home.path()).unwrap();
         assert_eq!(none, HostConfig::default());
     }
@@ -533,7 +522,6 @@ Host * !inner
     fn a_connection_overrides_the_file_and_the_file_fills_the_rest() {
         let home = home();
         let l = local(&home);
-        // an alias alone: everything from the file, keys as ssh would try them
         let c = resolve(&Spec::parse("bastion", SshAuth::Agent).unwrap(), &l).unwrap();
         assert_eq!((c.host.as_str(), c.port, c.user.as_str()), ("bastion.example.com", 2222, "ops"));
         assert_eq!(
@@ -545,13 +533,11 @@ Host * !inner
         );
         assert!(c.jumps.is_empty());
 
-        // what the connection says wins
         let mut spec = Spec::parse("root@bastion:22", SshAuth::Password(None)).unwrap();
         let c = resolve(&spec, &l).unwrap();
         assert_eq!((c.host.as_str(), c.port, c.user.as_str()), ("bastion.example.com", 22, "root"));
         assert_eq!(c.auth, SshAuth::Password(None));
 
-        // the jump hosts of the file, each resolved like a host of its own
         spec = Spec::parse(
             "inner",
             SshAuth::KeyFile {
@@ -572,13 +558,11 @@ Host * !inner
         assert_eq!(jumps, ["ops@bastion.example.com:2222", "hopper@relay:2200"]);
         assert!(matches!(&c.jumps[0].auth, SshAuth::Default { identities, .. } if identities.len() == 2));
 
-        // the connection's own jump list replaces the file's
         spec.jump = Some(" relay ".into());
         let c = resolve(&spec, &l).unwrap();
         assert_eq!(c.jumps.len(), 1);
         assert_eq!((c.jumps[0].user.as_str(), c.jumps[0].port), ("hopper", 2022));
 
-        // a ProxyCommand is refused, unless the connection names the way itself
         let e = resolve(&Spec::parse("legacy", SshAuth::Agent).unwrap(), &l)
             .unwrap_err()
             .to_string();

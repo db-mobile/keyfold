@@ -491,7 +491,6 @@ function Editor(props: EditorProps) {
             </Match>
           </Switch>
         </div>
-        {/* always there, so a result or an error does not resize the dialog */}
         <div class="editor-status">
           <Show when={m.tested()}>
             <p class="test-result" role="status">

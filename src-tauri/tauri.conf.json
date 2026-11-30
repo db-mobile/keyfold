@@ -28,7 +28,10 @@
     "active": true,
     "targets": [
       "deb",
-      "appimage"
+      "appimage",
+      "app",
+      "dmg",
+      "nsis"
     ],
     "icon": [
       "../assets/icons/icon_32x32.png",
@@ -47,6 +50,18 @@
     "linux": {
       "appimage": {
         "bundleMediaFramework": false
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "10.13"
+    },
+    "windows": {
+      "certificateThumbprint": null,
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "",
+      "nsis": {
+        "installerIcon": "../assets/icons/icon.ico",
+        "installMode": "currentUser"
       }
     }
   }

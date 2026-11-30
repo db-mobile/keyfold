@@ -54,13 +54,11 @@ async fn attempt(manager: &ConnectionManager, sentinel: &NodeAddr, master: &str)
         return Err(said(format!("it knows no primary named {master:?}")));
     };
     let mut conn = manager.connect_to(&addr).await.map_err(|e| match e {
-        // the server's own refusal (a wrong password) is not the sentinel's fault
         e @ (Error::Server { .. } | Error::Denied { .. } | Error::Config(_) | Error::HostKey(_) | Error::Tunnel(_)) => e,
         e => said(format!(
             "it names {addr} as the primary of {master:?}, which cannot be reached: {e}"
         )),
     })?;
-    // a denied INFO says nothing about the role, and is no reason to stay out
     if let Ok(v) = conn.raw(&commands::info("replication")).await {
         let role = parse_info(&value_text(&v)).remove("role").unwrap_or_default();
         if role == "slave" || role == "replica" {

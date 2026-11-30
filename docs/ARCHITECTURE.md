@@ -116,6 +116,33 @@ scripts/smoke.sh             # the built app against a real server, needs Docker
   and checks the backend log. The app's data, cache and config go to a
   temporary directory. Without a display or in CI it runs under Xvfb.
 
+## Releases
+
+A tag `vX.Y.Z` runs `.github/workflows/release.yml`: the CI workflow as a
+gate, a check that the tag is the version in the tree
+(`scripts/check-version.py`), then one build job per platform and a job
+that creates the GitHub release from their artifacts.
+
+| Platform | Runner | Package |
+|---|---|---|
+| Linux amd64, arm64 | `ubuntu-22.04`, `ubuntu-22.04-arm` | `.deb`, `.AppImage` |
+| macOS | `macos-15` | one universal `.dmg` (`universal-apple-darwin`) |
+| Windows x64, arm64 | `windows-latest` (arm64 cross-compiled) | NSIS `-setup.exe`, per-user install |
+
+Which bundles a build makes is `bundle.targets` in
+`src-tauri/tauri.conf.json`; Tauri takes those that fit the system it runs
+on. Linux builds through `scripts/build-tauri.sh` (a workaround for
+linuxdeploy), the others call `tauri build` directly. Nothing is signed
+with an Apple or a Microsoft certificate, so both systems ask on first
+start; the release notes say how to get past that.
+
+Started by hand (`workflow_dispatch`) the workflow is a dry run: every
+platform is built, the packages stay as artifacts of the run, and no
+release is created. The CI workflow compiles the shell on macOS and
+Windows on every push (`compile`); tests and the smoke run are Linux only.
+The macOS and Windows jobs were written on 2026-11-30 after Resonance's
+and had not run when this was written; see the backlog.
+
 ## Desktop shell
 
 ```sh

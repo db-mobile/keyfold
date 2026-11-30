@@ -21,17 +21,15 @@ pub fn rss_bytes() -> Option<u64> {
 /// glibc's dynamic mmap threshold otherwise keeps those on the heap, and the
 /// process holds its high-water mark long after the scan. Only glibc has
 /// `mallopt`; elsewhere this is a no-op. Safe to call more than once.
+/// The unsafe calls only set allocator parameters.
 pub fn tune_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         use std::sync::Once;
         static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            // SAFETY: mallopt only sets allocator parameters.
-            unsafe {
-                libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
-                libc::mallopt(libc::M_TRIM_THRESHOLD, 4 << 20);
-            }
+        ONCE.call_once(|| unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+            libc::mallopt(libc::M_TRIM_THRESHOLD, 4 << 20);
         });
     }
 }

@@ -19,7 +19,7 @@ It indexes the keyspace once, then shows you its structure instead of an endless
 </div>
 
 > [!NOTE]
-> Keyfold is in early development (0.1.0). Packages exist for Linux only; on macOS and Windows you [build it from source](#build-from-source).
+> Keyfold is in early development (0.1.0). Packages exist for Linux. The release workflow also builds a macOS disk image and Windows installers, but no release has carried them yet and they have not been run on those systems; until then you [build it from source](#build-from-source) there.
 
 ## Why Keyfold?
 
@@ -131,6 +131,13 @@ chmod +x keyfold_<version>_amd64.AppImage          # any other distribution
 ./keyfold_<version>_amd64.AppImage
 ```
 
+### macOS and Windows
+
+From the release after 0.2.0 on, a release is meant to carry these too:
+
+- **macOS:** `keyfold_<version>_universal.dmg`, one build for Intel and Apple silicon. It is not signed with an Apple certificate, so on first start right-click the app in Applications and choose Open, or run `xattr -d com.apple.quarantine /Applications/Keyfold.app`.
+- **Windows:** `keyfold_<version>_x64-setup.exe` and `keyfold_<version>_arm64-setup.exe`, installed for the current user. The installers are not signed: when SmartScreen stops one, choose "More info" and then "Run anyway".
+
 ### Build from source
 
 Requires **Node.js** 22+, **Rust** 1.89+ and [Tauri's platform dependencies](https://tauri.app/start/prerequisites/). On Debian or Ubuntu:
@@ -144,7 +151,8 @@ git clone https://github.com/db-mobile/keyfold.git
 cd keyfold
 npm install
 npm run tauri dev        # development mode with hot reload
-npm run build:tauri      # Debian package and AppImage in target/release/bundle/
+npm run build:tauri      # Linux: Debian package and AppImage in target/release/bundle/
+npx tauri build          # macOS: .app and .dmg; Windows: NSIS installer
 ```
 
 Packages built on your machine need a system at least as new as yours (they link against your glibc), so they are for your own use, not for distribution.
@@ -158,7 +166,7 @@ cargo run --release --bin keyfold -- gen redis://127.0.0.1:6379/0 --keys 1000000
 
 The second command fills the database with a million realistic keys (users, sessions, orders, caches) so there is something to fold.
 
-Development happens on Linux. macOS and Windows builds have not been verified yet.
+Development happens on Linux. The macOS and Windows builds are configured but have not been built or run yet.
 
 ## Command line
 
@@ -204,7 +212,7 @@ Keyfold detects capabilities by probing the server rather than by version number
 ## Roadmap
 
 - [x] Packaged releases for Linux (Debian package and AppImage, amd64 and arm64)
-- [ ] Packaged releases for macOS and Windows
+- [ ] Packaged releases for macOS and Windows (the workflow is in place; the first build is pending)
 - [ ] Viewers for module types (JSON, time series, probabilistic types, vector sets)
 - [ ] Folding for ids with a common prefix or suffix (`sess_a1b2…`, `ORD-2024-00001`)
 - [ ] Fold rules and renamed levels saved per connection

@@ -110,12 +110,9 @@ impl Index {
             Some((lo, hi)) => (lo.clone(), hi.clone().unwrap_or_default(), true, hi.is_some()),
             None => (Vec::new(), Vec::new(), false, false),
         };
-        // The numeric class is the one shape SQL knows about (`seg_num`), so
-        // wanting or excluding only numeric children needs no post-filter.
         let numeric_only_excluded = filter.class.is_none() && filter.exclude_classes == [SegClass::Numeric];
         let numeric_only_wanted = filter.class == Some(SegClass::Numeric) && filter.exclude_classes.is_empty();
         let post_filter = filter.has_post_filter() && !numeric_only_excluded && !numeric_only_wanted;
-        // A post-filter may discard most rows: scan in larger steps then.
         let step = if post_filter { 5000 } else { limit };
         let sql = format!(
             "SELECT {NODE_COLUMNS} FROM nodes WHERE parent = ?1 AND (?6 OR {keyset}) \
@@ -225,7 +222,6 @@ impl Index {
         let mut start = if lo < 0 { lo } else { 0 };
         let mut width: i64 = 10;
         if lo < 0 {
-            // one bucket for everything negative
             let count = self.count_children(
                 parent,
                 &ChildFilter {
@@ -239,7 +235,6 @@ impl Index {
             start = 0;
         }
         while start <= hi {
-            // decades: 0..9, 10..99, 100..999, ...
             let end = (width - 1).min(i64::MAX - 1);
             if end >= lo {
                 let count = self.count_children(
@@ -313,7 +308,6 @@ impl Index {
             for r in rows {
                 let (parent, segment, count, leaf) = r?;
                 let rest = &parent[prefix.len()..];
-                // exactly one segment then the trailing delimiter
                 let Some((&last, member)) = rest.split_last() else { continue };
                 if last != delimiter || member.contains(&delimiter) {
                     continue;
@@ -431,7 +425,7 @@ mod tests {
             segment: Some((b"12".to_vec(), Some(b"13".to_vec()))),
             ..Default::default()
         };
-        assert_eq!(idx.count_children(b"user:", &p).unwrap(), 111); // 12, 120..129, 1200..1299
+        assert_eq!(idx.count_children(b"user:", &p).unwrap(), 111);
         let page = idx.children_filtered(b"user:", None, 5, Sort::Name, &p).unwrap();
         assert_eq!(page[0].segment, b"12");
         let next = idx.children_filtered(b"user:", Some(&page[4]), 200, Sort::Name, &p).unwrap();
@@ -462,7 +456,7 @@ mod tests {
         );
         assert_eq!(idx.numeric_range(b"order:").unwrap(), None);
         let lead = idx.leading_buckets(b"order:").unwrap();
-        assert_eq!(lead.len(), 1); // all 300 hex ids start with '0'
+        assert_eq!(lead.len(), 1);
         assert_eq!(lead[0].count, 300);
         assert_eq!(
             idx.sample_children(b"user:", Some(SegClass::Literal), 3).unwrap(),
@@ -482,7 +476,6 @@ mod tests {
         assert_eq!(s.entries[0].leaves, 3000);
         assert_eq!(s.entries[1].segment, b"cart");
         assert_eq!(s.entries[1].parents, 300);
-        // the literal siblings have no children and do not count
         let all = idx.fold_summary(b"user:", b':', None, 10).unwrap();
         assert_eq!(all.members_with_children, 3000);
         let none = idx.fold_summary(b"order:", b':', Some(SegClass::Hex), 10).unwrap();

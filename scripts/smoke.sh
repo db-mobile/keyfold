@@ -68,8 +68,6 @@ die() {
 
 [ -x "$BIN" ] || die "$BIN is missing; build it with: npm run build && cargo build -p keyfold-app --features custom-protocol"
 
-# --- the server, with a few keys in two databases -------------------------
-
 cli() {
   docker exec -i "$SERVER" sh -c 'if command -v valkey-cli >/dev/null; then exec valkey-cli "$@"; else exec redis-cli "$@"; fi' cli -p "$PORT" "$@"
 }
@@ -86,8 +84,6 @@ cli ping | grep -q PONG || die "the server from $IMAGE did not answer on port $P
 for i in $(seq 1 "$KEYS_DB0"); do echo "SET user:$i:profile x"; done | cli -n 0 >/dev/null
 for i in $(seq 1 "$KEYS_DB1"); do echo "SET order:$i x"; done | cli -n 1 >/dev/null
 
-# --- a display -------------------------------------------------------------
-
 if [ -n "${CI:-}" ] || [ "${KEYFOLD_SMOKE_XVFB:-}" = 1 ] || { [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; }; then
   command -v Xvfb >/dev/null || die "no display and no Xvfb; install xvfb"
   display=":${KEYFOLD_SMOKE_DISPLAY:-99}"
@@ -100,12 +96,9 @@ if [ -n "${CI:-}" ] || [ "${KEYFOLD_SMOKE_XVFB:-}" = 1 ] || { [ -z "${DISPLAY:-}
   kill -0 "$XVFB_PID" 2>/dev/null || die "Xvfb did not start: $(cat "$WORK/xvfb.log")"
   export DISPLAY="$display" GDK_BACKEND=x11
   unset WAYLAND_DISPLAY
-  # no GPU under Xvfb
   export WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
   echo "smoke: running under Xvfb on $display"
 fi
-
-# --- one run of the app ----------------------------------------------------
 
 # run <name> <last line to wait for> <VAR=value>...
 # Starts the app with the given hooks, waits for the line (or for the app to
@@ -126,7 +119,6 @@ run() {
     sleep 0.2
     waited=$((waited + 1))
   done
-  # a moment for what the hook does after its last line
   sleep 1
   kill "$APP_PID" 2>/dev/null || true
   wait "$APP_PID" 2>/dev/null || true
@@ -188,8 +180,6 @@ expect switch "db 1, $KEYS_DB1 keys"
 expect switch "autoswitchdb scan complete, $KEYS_DB1 keys in index"
 clean switch
 
-# --- through a bastion ------------------------------------------------------
-
 start_bastion() {
   docker build -q -t keyfold-test-sshd scripts/sshd >/dev/null || return 1
   docker rm -f "$BASTION" >/dev/null 2>&1 || true
@@ -218,8 +208,6 @@ if start_bastion; then
   expect tunnel "autoprofile deleted, 0 left"
   clean tunnel
 
-  # a home without keys or an SSH configuration, and no agent: what is
-  # left of ssh's ways to log in is the question for the password
   RUNS="$RUNS viassh"
   mkdir -p "$WORK/home"
   run viassh "autoconnect layout" HOME="$WORK/home" SSH_AUTH_SOCK= KEYFOLD_AUTOCONNECT="$URL" \

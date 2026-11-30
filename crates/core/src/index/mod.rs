@@ -644,9 +644,6 @@ fn open_connection_with(location: &Location, shard: Option<usize>, flags: OpenFl
                 if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
                     crate::private::create_dir(dir)?;
                 }
-                // the file exists with user-only permissions before SQLite
-                // writes a byte to it; its WAL and SHM files take their
-                // mode from it
                 crate::private::create_file(&path)?;
                 for suffix in ["-wal", "-shm", "-journal"] {
                     let mut side = path.clone().into_os_string();
@@ -692,11 +689,9 @@ mod tests {
             assert_eq!(mode(&p), 0o600, "{}", p.display());
             seen += 1;
         }
-        // the keys file, four node shards and their WAL and SHM files
         assert!(seen >= 10, "{seen} files");
         drop(idx);
 
-        // files that an older version left readable are tightened on open
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let _idx = Index::open(Location::File(path.clone()), &IndexOptions::default()).unwrap();
         assert_eq!(mode(&path), 0o600);

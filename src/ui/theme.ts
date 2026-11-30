@@ -43,7 +43,6 @@ function store(key: string, value: string) {
   try {
     localStorage.setItem(key, value);
   } catch {
-    // the choice then lasts for this run only
   }
 }
 
@@ -86,13 +85,10 @@ function apply() {
   root.dataset.theme = resolved;
   root.dataset.accent = accent();
   try {
-    // always explicit: left to itself the title bar follows the GTK theme,
-    // which can disagree with the desktop's dark style
     void getCurrentWindow()
       .setTheme(resolved)
       .catch(() => {});
   } catch {
-    // not running inside Tauri (plain Vite preview)
   }
 }
 
@@ -117,6 +113,5 @@ export function initTheme() {
     void invoke<string | null>("system_color_scheme").then(setDesktop, () => {});
     void listen<string>("theme:system", (e) => setDesktop(e.payload)).catch(() => {});
   } catch {
-    // not running inside Tauri
   }
 }

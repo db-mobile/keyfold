@@ -144,8 +144,6 @@ describe("paging", () => {
     await search("k");
     expect(api.search).toHaveBeenCalledTimes(1);
 
-    // the virtualizer hears the scroll before the model marks it unsettled,
-    // so the request may leave on the first scroll event already
     scrollTo(el, 201 * ROW - 600);
     await vi.advanceTimersByTimeAsync(80);
     await settle();

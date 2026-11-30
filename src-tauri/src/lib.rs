@@ -318,8 +318,6 @@ async fn connect(
     let id = sessions.next.fetch_add(1, Ordering::Relaxed) + 1;
     let t = std::time::Instant::now();
     let index_mode = mode_from(index_mode.as_deref())?;
-    // "[user@]host[:port]" or an alias of ~/.ssh/config: the login goes as
-    // ssh's would, and asks at the window for what it needs
     let ssh = match ssh.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => None,
         Some(bastion) => {
@@ -359,7 +357,6 @@ pub(crate) async fn adopt(app: &AppHandle, sessions: &Sessions, session: Arc<Ses
     let id = session.id;
     sessions.map.write().await.insert(id, Arc::clone(&session));
     if let Err(e) = session.start_default(app.clone()).await {
-        // the connection stays usable; the header shows why no scan runs
         tracing::warn!(id, "scan did not start: {e}");
     }
     let dto = session.dto().await?;
@@ -773,7 +770,6 @@ async fn tree_fold(
     tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
         let reader = session.reader.lock().map_err(|_| "reader poisoned")?;
         let delimiter = reader.delimiter().unwrap_or(b':');
-        // the level's own counters: a node row, or the root
         let (distinct, classes, count, hex_len) = if prefix.is_empty() {
             let r = reader.root().map_err(|e| e.to_string())?;
             (r.children, r.classes, reader.key_count(), None)
@@ -784,7 +780,6 @@ async fn tree_fold(
                 None => (&body[..0], body),
             };
             let Some(n) = reader.node(parent, segment).map_err(|e| e.to_string())? else {
-                // a level the index has not seen (an unscanned subtree): nothing to fold
                 let dto = FoldInfoDto {
                     distinct: 0,
                     evidence: "this level is not in the index yet".into(),
@@ -1128,8 +1123,6 @@ pub fn run() {
         .with_writer(std::io::stderr)
         .init();
     tauri::Builder::default()
-        // restores size, position and maximised state on start, saves on exit;
-        // on Linux the size is handled by `window_size` instead
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(window_state_flags())
@@ -1138,13 +1131,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Sessions::default())
         .setup(|app| {
-            // stored connections live in the app data dir (CONCEPT 3.4)
             let data_dir = app.path().app_data_dir()?;
             let path = data_dir.join("profiles.json");
             tracing::info!(path = %path.display(), "profile store");
-            // what an older version left readable by others is tightened
-            // at every start: the data directory with the stored
-            // connections and accepted host keys, and the index folder
             {
                 use keyfold_core::private::{own_dir, restrict_existing};
                 let indexes = app.path().app_cache_dir()?.join("indexes");

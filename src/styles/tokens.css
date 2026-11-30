@@ -143,7 +143,6 @@
   --env-prod-fg-color: var(--destructive-fg-color);
   --env-staging-color: var(--warning-color);
 
-  /* Data rows are denser than chrome; density.ts overwrites these at startup. */
   --tree-row-height: 28px;
   --list-row-height: 28px;
   --value-row-height: 24px;

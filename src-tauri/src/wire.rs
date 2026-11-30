@@ -109,7 +109,6 @@ mod tests {
     fn utf8_names_travel_as_text_alone() {
         assert_eq!(display_and_raw(b"user:1"), ("user:1".into(), None));
         assert_eq!(display_and_raw("k\u{e4}se:\\x41".as_bytes()), ("k\u{e4}se:\\x41".into(), None));
-        // NUL is valid UTF-8 and survives a JSON string
         assert_eq!(display_and_raw(b"a\x00b"), ("a\0b".into(), None));
     }
 
@@ -118,11 +117,8 @@ mod tests {
         let (text, raw) = display_and_raw(b"bin:\xff\xfe\x00z");
         assert_eq!(text, "bin:\\xff\\xfe\0z");
         assert_eq!(raw.as_deref(), Some("62696e3afffe007a"));
-        // distinct names have distinct texts
         assert_ne!(display_and_raw(b"a\xff").0, display_and_raw(b"a\xfe").0);
-        // a literal backslash cannot be mistaken for an escape
         assert_eq!(display_and_raw(b"\\xff\xff").0, "\\\\xff\\xff");
-        // valid multi-byte runs stay readable, a truncated one is escaped
         assert_eq!(display_and_raw(b"\xc3\xa4\xc3").0, "\u{e4}\\xc3");
     }
 
@@ -152,7 +148,6 @@ mod tests {
         assert!(unhex("abc").is_err());
         assert!(unhex("zz").is_err());
         assert!(unhex("+1").is_err());
-        // multi-byte input used to slice inside a character
         assert!(unhex("\u{e4}").is_err());
         assert!(unhex("a\u{e4}b").is_err());
     }

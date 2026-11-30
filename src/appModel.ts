@@ -34,7 +34,6 @@ export function createAppModel() {
     try {
       localStorage.setItem(VIEW_KEY, next);
     } catch {
-      // the choice then lasts for this run only
     }
   };
   const [palette, setPalette] = createSignal(false);
@@ -74,8 +73,6 @@ export function createAppModel() {
       if (!c || p.session !== c.id) return;
       setVersion((v) => v + 1);
       if (p.reason === "live") {
-        // notifications can arrive four times a second; the header
-        // numbers follow at most every two seconds
         const now = Date.now();
         if (now - lastLiveRefresh > 2000) {
           lastLiveRefresh = now;
@@ -97,7 +94,6 @@ export function createAppModel() {
         e.preventDefault();
         if (conn()) setPalette((p) => !p);
       }
-      // the console, as terminals open theirs
       if ((e.ctrlKey || e.metaKey) && e.key === "`") {
         e.preventDefault();
         if (conn()) setConsoleOpen((o) => !o);

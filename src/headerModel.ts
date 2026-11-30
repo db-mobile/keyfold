@@ -53,7 +53,6 @@ export function createHeaderModel(props: HeaderProps) {
     const d = dbs();
     const count = Math.max(d?.count ?? 1, props.conn.db + 1);
     const keys = new Map((d?.used ?? []).map((u) => [u.db, u.keys]));
-    // the open database's count is the header's own, fresher DBSIZE
     if (props.conn.dbsize !== null) keys.set(props.conn.db, props.conn.dbsize);
     return Array.from({ length: count }, (_, db) => ({ db, keys: keys.get(db) ?? 0 }));
   };
@@ -130,7 +129,6 @@ export function createHeaderModel(props: HeaderProps) {
       await ask({ title: "Live updates", body: String(e), confirm: "OK" });
     } finally {
       setLiveBusy(false);
-      // the switch shows the server's answer, not the click
       el.checked = liveWanted();
       props.onRefresh();
     }

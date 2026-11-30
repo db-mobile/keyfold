@@ -83,7 +83,6 @@ impl Error {
     /// whose text does not name it).
     pub fn denied_command(&self) -> Option<String> {
         let Error::Denied { command, detail } = self else { return None };
-        // "... has no permissions to run the 'config|get' command"
         if let Some(rest) = detail.split_once("to run the '").map(|(_, r)| r) {
             return rest.split_once('\'').map(|(name, _)| name.to_ascii_lowercase());
         }
@@ -153,7 +152,6 @@ mod tests {
     #[test]
     fn a_denial_names_the_command_only_when_the_command_is_refused() {
         let run = |cmd: &str, detail: &str| Error::from_server(cmd, "NOPERM", Some(detail)).denied_command();
-        // Valkey and Redis 7+, a top-level command and a subcommand
         assert_eq!(
             run("UNLINK", "User browser has no permissions to run the 'unlink' command"),
             Some("unlink".into())
@@ -162,7 +160,6 @@ mod tests {
             run("CONFIG", "User browser has no permissions to run the 'config|get' command"),
             Some("config|get".into())
         );
-        // Redis 6 and 7.0
         assert_eq!(
             run("pipeline", "this user has no permissions to run the 'memory|usage' command"),
             Some("memory|usage".into())
@@ -171,14 +168,12 @@ mod tests {
             run("GET", "this user has no permissions to run the 'get' command or its subcommand"),
             Some("get".into())
         );
-        // a key or a channel the user may not touch says nothing about the command
         assert_eq!(run("GET", "No permissions to access a key"), None);
         assert_eq!(
             run("GET", "this user has no permissions to access one of the keys used as arguments"),
             None
         );
         assert_eq!(run("PUBLISH", "No permissions to access a channel"), None);
-        // without a text the caller's name is all there is; a pipeline has none
         assert_eq!(Error::from_server("UNLINK", "NOPERM", None).denied_command(), Some("unlink".into()));
         assert_eq!(Error::from_server("pipeline", "NOPERM", None).denied_command(), None);
         assert_eq!(Error::from_server("GET", "ERR", Some("x")).denied_command(), None);

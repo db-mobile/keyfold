@@ -532,8 +532,6 @@ mod tests {
         let source = include_str!("commands.rs");
         let doc = include_str!("../../../docs/commands.md");
         let mut missing = Vec::new();
-        // every occurrence, not only a line that starts with one: most
-        // builders assign the command to a variable first
         let mut seen = 0;
         for rest in source.split("redis::cmd(\"").skip(1) {
             let name = rest.split('"').next().unwrap();

@@ -164,7 +164,6 @@ impl Index {
     fn full_coverage(&self) -> Result<Option<Coverage>> {
         let at = match self.meta_i64("scan.full_at")? {
             Some(at) => Some(at),
-            // an index completed before `scan.full_at` was recorded
             None => {
                 let complete = ScanStatus::parse(&self.meta_text("scan.status")?.unwrap_or_default()) == ScanStatus::Complete;
                 let partial = self.meta_i64("scan.partial")?.unwrap_or(0) != 0;
@@ -265,30 +264,24 @@ mod tests {
         let full = idx.coverage(b"user:").unwrap().unwrap();
         assert!(full.by.is_empty());
 
-        // the server lost user:1:b and order:2 and gained user:3:a; only
-        // the user: subtree is scanned again
         let s = idx.begin_subtree(b"user:").unwrap();
         assert!(s > g);
         idx.add(keys(&["user:1:a", "user:2:a", "user:3:a"]), s).unwrap();
-        // not complete yet: the old state is still what covers the prefix
         assert_eq!(idx.coverage(b"user:").unwrap().unwrap(), full);
         assert_eq!(idx.complete_subtree(b"user:", s).unwrap(), 1);
 
         assert_eq!(idx.key_count(), 6);
         assert_eq!(count(&idx, b"", b"user"), 3);
         assert_eq!(count(&idx, b"user:", b"1"), 1);
-        // neighbours in byte order and other namespaces are untouched
         assert_eq!(count(&idx, b"", b"users"), 1);
         assert_eq!(count(&idx, b"", b"order"), 2);
         assert_eq!(idx.children(b"", None, 10, Sort::Name).unwrap().len(), 3);
 
         let c = idx.coverage(b"user:").unwrap().unwrap();
         assert_eq!((&c.by[..], c.generation), (&b"user:"[..], s));
-        // everything beneath is covered by it, the rest by the full scan
         assert_eq!(idx.coverage(b"user:1:").unwrap().unwrap().by, b"user:");
         assert!(idx.coverage(b"order:").unwrap().unwrap().by.is_empty());
         assert!(idx.coverage(b"users:").unwrap().unwrap().by.is_empty());
-        // the full scan's own record is as it was
         let state = idx.scan_state().unwrap();
         assert_eq!((state.generation, state.status), (g, ScanStatus::Complete));
     }
@@ -296,7 +289,6 @@ mod tests {
     #[test]
     fn an_index_without_a_full_scan_is_covered_only_where_it_was_scanned() {
         let mut idx = open();
-        // a sample: keys seen, nothing established
         let sample = idx.next_generation().unwrap();
         idx.add(keys(&["user:1", "order:1", "order:2"]), sample).unwrap();
         assert!(idx.coverage(b"").unwrap().is_none());
@@ -313,11 +305,9 @@ mod tests {
             idx.coverage(b"ord").unwrap().is_none(),
             "a shorter prefix reaches beyond what was scanned"
         );
-        // the sampled key outside the scanned subtree stays
         assert_eq!(count(&idx, b"", b"user"), 1);
         assert_eq!(count(&idx, b"", b"order"), 2);
 
-        // a scan of an ancestor replaces the records beneath it
         let s2 = idx.begin_subtree(b"order:2:").unwrap();
         idx.complete_subtree(b"order:2:", s2).unwrap();
         assert_eq!(idx.subtree_scans().unwrap().len(), 2);
@@ -328,7 +318,6 @@ mod tests {
         assert_eq!(scans.len(), 1);
         assert_eq!((&scans[0].prefix[..], scans[0].running), (&b"order:"[..], false));
 
-        // a full scan covers everything and drops the records
         let g = idx.begin_generation(false, None).unwrap();
         assert!(g > s3);
         idx.ingest(keys(&["user:1", "order:2"]), g, 0, 2).unwrap();
@@ -360,15 +349,12 @@ mod tests {
         idx.complete_subtree(b"b:", s).unwrap();
         assert!(idx.subtree_run(b"b:").unwrap().is_none());
 
-        // the full scan goes on in its own generation from its own cursor
         let state = idx.scan_state().unwrap();
         assert!(state.resumable());
         assert_eq!((state.generation, state.cursor, state.scanned), (g, 77, 2));
         idx.ingest(keys(&["c:1"]), g, 0, 3).unwrap();
-        // a:1 was seen by the full scan, b:2 by the newer subtree scan, c:1 just now
         assert_eq!(idx.complete_generation(g).unwrap(), 0);
         assert_eq!(idx.key_count(), 4);
-        // and the next full scan is newer than both
         assert!(idx.begin_generation(false, None).unwrap() > s);
     }
 

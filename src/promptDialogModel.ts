@@ -9,7 +9,6 @@ import { createSignal, onCleanup, onMount } from "solid-js";
 import { api, type ConnectPrompt } from "./api";
 
 export function createPromptDialogModel() {
-  // a login asks one thing at a time, but a second connection may ask too
   const [queue, setQueue] = createSignal<ConnectPrompt[]>([]);
   const [typed, setTyped] = createSignal<string[]>([]);
   const current = () => queue()[0] ?? null;
@@ -23,7 +22,6 @@ export function createPromptDialogModel() {
     const p = current();
     if (!p) return;
     drop(p.id);
-    // a question the backend gave up on in the meantime refuses the answer
     api.connectAnswer(p.id, answers).catch(() => {});
   };
 

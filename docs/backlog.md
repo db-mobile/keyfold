@@ -180,12 +180,23 @@ that left it open and what it would take.
   settings of its own in the editor: it logs in as `ssh` would. With
   several unknown host keys in a chain, each retry logs in to the earlier
   hops again, and asks their questions again.
-- Windows and macOS have not been built; CI builds the Linux shell only.
-- Releases (`.github/workflows/release.yml`, on a `vX.Y.Z` tag) carry a
-  Debian package and an AppImage for amd64 and arm64. Still open, all present
-  in Resonance's release workflow: macOS and Windows packages, the Tauri
-  updater with signed artifacts and `latest.json`, and the AUR, Homebrew and
-  winget packages.
+- macOS and Windows builds are set up since 2026-11-30, as Resonance has
+  them: a universal `.dmg`, NSIS installers for x64 and arm64, and a CI job
+  that compiles the shell on both systems. **None of it has run yet**: no
+  cross toolchain on the development machine, and nothing was pushed. The
+  first proof is the release workflow's manual run (`workflow_dispatch`),
+  which builds every platform and releases nothing. Expect fixes after it:
+  code that only those compilers see, and `-D warnings` on top.
+- Still open for those systems: code signing and notarisation (Resonance
+  has none either); tests and the smoke run are Linux only; a packaged CLI;
+  on Windows no SSH agent, no user-only file permissions and no Unix
+  sockets; `minimumSystemVersion` 10.13 is Resonance's value and unchecked
+  against what the frontend needs (CSS `color-mix`, for one); the app has
+  never been looked at with a macOS or Windows title bar, font or scrollbar;
+  shortcuts are shown as Ctrl+K and Ctrl+` on macOS too (Cmd works).
+- Still open from Resonance's release workflow: the Tauri updater with
+  signed artifacts and `latest.json`, and the AUR, Homebrew and winget
+  packages.
 - Frontend tests exist since 2026-11-22 (`npm test`, see ARCHITECTURE,
   "Tests"). Still open: no tests for `valuePanelModel.ts`, `appModel.ts`,
   `newKeyDialogModel.ts`, the jump palette's keyboard handling, the

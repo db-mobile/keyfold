@@ -166,11 +166,9 @@ async fn fill(conn: &mut keyfold_core::Conn, n: usize) {
 async fn a_server_behind_a_bastion_is_reached_through_the_tunnel() {
     let Some(b) = bastion().await else { return };
 
-    // without the tunnel there is no way to it
     let direct = ConnectionManager::new(Profile::from_url(&b.url).unwrap()).with_timeouts(Duration::from_secs(3), Duration::from_secs(3));
     assert!(direct.connect().await.is_err());
 
-    // first contact: the connect stops at the host key and shows it
     let manager = ConnectionManager::new(b.profile(&b.url, b.key_auth()));
     let key = match manager.connect().await {
         Err(Error::HostKey(key)) => key,
@@ -180,7 +178,6 @@ async fn a_server_behind_a_bastion_is_reached_through_the_tunnel() {
     assert!(Error::HostKey(key.clone()).to_string().contains(&key.fingerprint));
     trust_host_key(&b.known_hosts(), &key).unwrap();
 
-    // accepted: connect, probe, fill, scan into an index, read and write
     let mut conn = manager.connect().await.unwrap();
     assert_eq!(conn.label(), "inner:6379/0", "the address stays the server's own");
     let caps = capability::probe(&mut conn, 0).await.unwrap();
@@ -197,16 +194,13 @@ async fn a_server_behind_a_bastion_is_reached_through_the_tunnel() {
     let got = routed!(router, Hop::key(b"tun:1:1"), |c| c.raw(&commands::exists(&[b"tun:1:1"])).await).unwrap();
     assert_eq!(got, Value::Int(1));
 
-    // every connection was a forward of its own, on one login
     let tunnel = manager.tunnel().expect("a tunnelled manager");
     assert_eq!(tunnel.logins(), 1);
     assert!(tunnel.forwards() >= 3, "{tunnel:?}");
-    // a clone shares it
     let clone = manager.clone();
     clone.connect().await.unwrap();
     assert_eq!(tunnel.logins(), 1);
 
-    // an address the bastion cannot reach either is said so, quickly
     let nowhere = ConnectionManager::new(b.profile("redis://nowhere.invalid:6379/0", b.key_auth()));
     let err = match nowhere.connect().await {
         Err(e) => e.to_string(),
@@ -225,7 +219,6 @@ async fn the_bastion_checks_who_logs_in_and_the_tunnel_checks_the_bastion() {
     let Some(b) = bastion().await else { return };
     let key = b.trust().await;
 
-    // a password, a key, a key with a passphrase
     let pass_key = PathBuf::from(format!("{}_pass", b.key.display()));
     for auth in [
         SshAuth::Password(Some(b.password.clone())),
@@ -241,7 +234,6 @@ async fn the_bastion_checks_who_logs_in_and_the_tunnel_checks_the_bastion() {
         assert!(matches!(conn.raw(&commands::dbsize()).await.unwrap(), Value::Int(_)));
     }
 
-    // refused logins are errors of the tunnel, with the reason
     let refused = |auth: SshAuth| {
         let config = b.config(auth);
         async move { Tunnel::open(config).await.expect_err("refused").to_string() }
@@ -267,7 +259,6 @@ async fn the_bastion_checks_who_logs_in_and_the_tunnel_checks_the_bastion() {
     let e = Tunnel::open(wrong_port).await.expect_err("nothing listens there").to_string();
     assert!(e.contains("SSH to"), "{e}");
 
-    // another key on record for this host: refused, and never offered for trust
     let other = tempfile::tempdir().unwrap();
     let file = other.path().join("known_hosts");
     let impostor = HostKey {
@@ -367,7 +358,6 @@ async fn a_cluster_is_reached_node_by_node_through_the_tunnel() {
     assert!(router.is_cluster(), "{:?}", router.note());
     let before = tunnel.forwards();
 
-    // one key per shard at least: each owner is an address the server announced
     let mut owners = std::collections::BTreeSet::new();
     for i in 0..40 {
         let key = format!("tunnel:{i}");
@@ -381,7 +371,6 @@ async fn a_cluster_is_reached_node_by_node_through_the_tunnel() {
         "the other primaries were reached through the tunnel: {tunnel:?}"
     );
 
-    // a scan reads one node per shard, replicas when they are there
     let t = router.topology().unwrap().clone();
     let plan = targets(&manager, &caps, Some(&t), ScanTarget::Auto, ScanProfile::Fast)
         .await
@@ -427,7 +416,6 @@ async fn a_missing_passphrase_or_password_is_asked_for() {
     assert!(asked[1].instructions.contains("did not open"), "{asked:?}");
     assert_eq!(tunnel.logins(), 1);
 
-    // declined: the login is over, and says so
     let user = Script::of(&[None]);
     let e = b
         .open_trusting(b.config(encrypted), Some(user))
@@ -436,7 +424,6 @@ async fn a_missing_passphrase_or_password_is_asked_for() {
         .to_string();
     assert!(e.contains("cancelled"), "{e}");
 
-    // a password that is not stored
     let user = Script::of(&[Some(&["wrong"]), Some(&[b.password.as_str()])]);
     b.open_trusting(b.config(SshAuth::Password(None)), Some(user.clone()))
         .await
@@ -445,7 +432,6 @@ async fn a_missing_passphrase_or_password_is_asked_for() {
     assert_eq!(asked.len(), 2);
     assert!(asked[0].title.starts_with("Password for tunnel@"), "{asked:?}");
     assert!(asked[1].instructions.contains("not accepted"), "{asked:?}");
-    // three wrong ones and the server's no is final
     let user = Script::of(&[Some(&["a"]), Some(&["b"]), Some(&["c"]), Some(&[b.password.as_str()])]);
     let e = b
         .open_trusting(b.config(SshAuth::Password(None)), Some(user.clone()))
@@ -472,7 +458,6 @@ async fn a_certificate_beside_the_key_is_presented() {
     let mut conn = manager.connect().await.unwrap_or_else(|e| panic!("{e}"));
     assert!(matches!(conn.raw(&commands::dbsize()).await.unwrap(), Value::Int(_)));
 
-    // the same key alone is a stranger
     let alone = b.dir.path().join("id_alone");
     std::fs::copy(&key, &alone).unwrap();
     #[cfg(unix)]
@@ -485,7 +470,6 @@ async fn a_certificate_beside_the_key_is_presented() {
         .expect_err("no certificate")
         .to_string();
     assert!(e.contains("was not accepted"), "{e}");
-    // and is let in again when the certificate is named
     let named = PathBuf::from(format!("{}-cert.pub", key.display()));
     Tunnel::open(b.config(with(alone.clone(), Some(named)))).await.unwrap();
     let e = Tunnel::open(b.config(with(alone, Some(b.dir.path().join("no-cert.pub")))))
@@ -518,13 +502,11 @@ async fn a_keyboard_interactive_login_asks_what_the_server_asks() {
         asked[0].fields[0].label.to_lowercase().contains("password") && !asked[0].fields[0].echo,
         "{asked:?}"
     );
-    // the tunnel works like any other
     let mut profile = Profile::from_url(&b.url).unwrap();
     profile.ssh = Some(config(SshAuth::Interactive));
     let mut conn = ConnectionManager::new(profile).with_tunnel(tunnel).connect().await.unwrap();
     assert!(matches!(conn.raw(&commands::dbsize()).await.unwrap(), Value::Int(_)));
 
-    // this server takes no plain password and no key
     let e = b
         .open_trusting(config(SshAuth::Password(Some(b.password.clone()))), None)
         .await
@@ -557,12 +539,10 @@ async fn a_jump_host_leads_to_the_bastion() {
     }];
     assert!(format!("{config:?}").contains(" via tunnel@127.0.0.1:"), "{config:?}");
 
-    // without the jump the name leads nowhere
     let mut direct = config.clone();
     direct.jumps.clear();
     assert!(Tunnel::open(direct).await.is_err());
 
-    // two unknown host keys, one after the other
     let mut seen = Vec::new();
     let tunnel = loop {
         match Tunnel::open(config.clone()).await {
@@ -587,7 +567,6 @@ async fn a_jump_host_leads_to_the_bastion() {
     manager.connect().await.unwrap();
     assert_eq!((tunnel.logins(), tunnel.forwards()), (1, 2));
 
-    // a wrong login on the far hop is named with that hop
     config.auth = SshAuth::Password(Some("wrong".into()));
     let e = Tunnel::open(config).await.expect_err("refused").to_string();
     assert!(e.contains("inner-ssh") && e.contains("was not accepted"), "{e}");
@@ -627,7 +606,6 @@ async fn an_alias_of_the_ssh_configuration_is_enough() {
         user: "nobody-here".into(),
     };
 
-    // the near host alone, then the far one through it
     for (alias, hops) in [("kf-near", 0), ("kf-far", 1)] {
         let mut config = resolve(&Spec::parse(alias, SshAuth::Agent).unwrap(), &local).unwrap();
         config.known_hosts = Some(b.known_hosts());
@@ -643,7 +621,6 @@ async fn an_alias_of_the_ssh_configuration_is_enough() {
         assert!(matches!(conn.raw(&commands::dbsize()).await.unwrap(), Value::Int(_)));
     }
 
-    // no key the server takes and no one to ask: the login is refused, not hung
     std::fs::write(
         ssh.join("config"),
         format!(
@@ -656,7 +633,6 @@ async fn an_alias_of_the_ssh_configuration_is_enough() {
     config.known_hosts = Some(b.known_hosts());
     let e = b.open_trusting(config.clone(), None).await.expect_err("no key").to_string();
     assert!(e.contains("was not accepted"), "{e}");
-    // with someone to ask, the password is the last resort
     let user = Script::of(&[Some(&[b.password.as_str()])]);
     b.open_trusting(config, Some(user.clone())).await.unwrap();
     assert_eq!(user.asked().len(), 1, "{:?}", user.asked());

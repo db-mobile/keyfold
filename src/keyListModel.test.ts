@@ -23,8 +23,6 @@ function flat(conn: Partial<Connection> = {}, rows = listRows()) {
   const api = fakeApi({ listRows: vi.fn(rows), keyMeta: (_id, names) => Promise.resolve(names.map(() => ({ exists: true, keyType: "string", ttl: null, mem: 2048 }))) });
   const el = scrollBox(600);
   const onSelect = vi.fn();
-  // signals, not a store: a store would merge a new progress into the old
-  // object, and the model reacts to each event being a new one
   const [progress, setProgress] = createSignal<ScanProgress | null>(null);
   const [selected, setSelected] = createSignal<KeyRef | null>(null);
   const [version, setVersion] = createSignal(0);

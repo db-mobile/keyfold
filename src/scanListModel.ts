@@ -41,7 +41,6 @@ export function createScanListModel(props: ScanListProps) {
 
   const virtualizer = createVirtualizer({
     get count() {
-      // the last row is the action row: load more, continue, or the end
       return rows().length + 1;
     },
     getScrollElement: () => scrollEl ?? null,
@@ -76,7 +75,6 @@ export function createScanListModel(props: ScanListProps) {
     }
   };
 
-  // The pattern changed (or the pane opened): a new walk, after a pause.
   createEffect(
     on(
       () => props.query,
@@ -87,7 +85,6 @@ export function createScanListModel(props: ScanListProps) {
     ),
   );
 
-  // Lazy metadata for the rows on screen.
   createEffect(
     on([settled, rows, () => virtualizer.getVirtualItems().length], () => {
       if (!settled()) return;
@@ -165,13 +162,11 @@ export function createScanListModel(props: ScanListProps) {
     rowTtl: (i: number) => fmtTtl(metaAt(i)?.ttl ?? null),
     rowMem: (i: number) => fmtBytes(metaAt(i)?.mem ?? null),
 
-    // the action row
     loading,
     canLoadMore: () => !loading() && !done() && !full() && !error(),
     loadMore: () => void load(false),
     loadMoreLabel: () => {
       const p = page();
-      // a pattern can leave a page short or empty with more to walk
       if (p && filtered() && p.keys.length === 0) return "Nothing in that stretch. Load more";
       return "Load more";
     },

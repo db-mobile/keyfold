@@ -27,12 +27,10 @@ fi
 
 cd "$REPO_ROOT"
 
-# Regenerate icon_<size>x<size>.png variants
 for s in 16 32 48 64 128 256 512 1024; do
   rsvg-convert -w "$s" -h "$s" "$ICON_SVG" -o "$ICONS_DIR/icon_${s}x${s}.png"
 done
 
-# Regenerate macOS icon.iconset
 mkdir -p "$ICONSET_DIR"
 
 rsvg-convert -w 16 -h 16 "$ICON_SVG" -o "$ICONSET_DIR/icon_16x16.png"
@@ -46,7 +44,6 @@ rsvg-convert -w 512 -h 512 "$ICON_SVG" -o "$ICONSET_DIR/icon_256x256@2x.png"
 rsvg-convert -w 512 -h 512 "$ICON_SVG" -o "$ICONSET_DIR/icon_512x512.png"
 rsvg-convert -w 1024 -h 1024 "$ICON_SVG" -o "$ICONSET_DIR/icon_512x512@2x.png"
 
-# Regenerate icon.ico and icon.icns without keeping extra generated assets
 TMP_DIR="$ICONS_DIR/.tmp-tauri-icon-output"
 rm -rf "$TMP_DIR"
 mkdir -p "$TMP_DIR"

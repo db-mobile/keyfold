@@ -12,9 +12,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// jsdom has no media queries; the theme asks for the desktop's colour
-// scheme when its module loads. A desktop that prefers light, and never
-// changes its mind.
 if (typeof window.matchMedia !== "function") {
   window.matchMedia = (query: string) =>
     ({

@@ -14,6 +14,7 @@ pub struct MemoryStats {
 }
 
 pub fn stats() -> MemoryStats {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut s = MemoryStats {
         backend_rss: keyfold_core::sysinfo::rss_bytes().unwrap_or(0),
         ..Default::default()
@@ -45,7 +46,6 @@ pub fn stats() -> MemoryStats {
                 procs.push((pid, ppid, name, rss));
             }
         }
-        // descendants of this process, any depth (WebKit may sandbox through bwrap)
         let mut family = vec![me];
         let mut changed = true;
         while changed {

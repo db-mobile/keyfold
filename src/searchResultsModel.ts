@@ -96,7 +96,6 @@ export function createSearchResultsModel(props: SearchResultsProps) {
     }
   };
 
-  // A new query: cancel the old one, start over after a short pause.
   createEffect(
     on(
       () => props.query,
@@ -117,7 +116,6 @@ export function createSearchResultsModel(props: SearchResultsProps) {
     ),
   );
 
-  // The index changed behind our back (a write): the same query, again.
   createEffect(
     on(
       () => props.version,
@@ -130,7 +128,6 @@ export function createSearchResultsModel(props: SearchResultsProps) {
     ),
   );
 
-  // The placeholder row scrolled into view loads the next window.
   createEffect(() => {
     if (!settled() || loading()) return;
     const n = rows().length;
@@ -142,7 +139,6 @@ export function createSearchResultsModel(props: SearchResultsProps) {
     }
   });
 
-  // Lazy metadata for the rows on screen.
   createEffect(
     on([settled, rows, () => virtualizer.getVirtualItems().length], () => {
       if (!settled()) return;
@@ -187,7 +183,6 @@ export function createSearchResultsModel(props: SearchResultsProps) {
       setFts(p);
       api.log("info", `fts ${p.phase} ${p.done}/${p.total}${p.error ? ` ${p.error}` : ""}`);
       if (p.phase === "ready" || p.phase === "dropped") {
-        // the same query now takes the other path
         generation++;
         void run(true);
       }

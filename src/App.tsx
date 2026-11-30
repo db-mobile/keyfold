@@ -44,7 +44,6 @@ export default function App() {
                 onPreferences={m.openPrefs}
               />
               <div class="app-body">
-                {/* a database switch replaces the session: the panes start over */}
                 <Show when={c().id} keyed>
                   {(_id) => (
                     <>
@@ -84,7 +83,6 @@ export default function App() {
                 </Show>
               </div>
               <Show when={m.consoleOpen()}>
-                {/* a database or mode switch replaces the session: the console starts over */}
                 <Show when={c().id} keyed>
                   {(_id) => <Console conn={c()} onClose={m.closeConsole} onRefresh={m.refresh} autorun={m.autoconsole()} onAutorunDone={m.autoconsoleDone} />}
                 </Show>

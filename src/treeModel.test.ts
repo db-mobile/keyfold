@@ -361,7 +361,6 @@ describe("a folded level that shrank", () => {
     await click("user");
     expect(rows()).toEqual(["v user 9,000", "  [fold >] {id} 148", "  count 1"]);
 
-    // most ids were deleted: the level is below the fold threshold now
     nodes[""][0] = { ...nodes[""][0], count: 21, children: 3 };
     setVersion(1);
     await settle();

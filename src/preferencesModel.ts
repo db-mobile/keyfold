@@ -30,7 +30,6 @@ export function createPreferencesModel() {
         await api.sshForget(h.host, h.port);
         await reload();
       } catch (e) {
-        // the list stays as it is, with the reason under it
         setError(String(e));
       }
     },

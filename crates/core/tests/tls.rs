@@ -49,7 +49,6 @@ async fn a_private_ca_is_trusted_only_when_it_is_named() {
     trusted.tls_files.ca = Some(s.dir.join("ca.crt"));
     ping(trusted.clone()).await.unwrap();
 
-    // the probe and everything after it run on the same kind of connection
     let manager = ConnectionManager::new(trusted);
     let mut conn = manager.connect().await.unwrap();
     let caps = capability::probe(&mut conn, 15).await.unwrap();
@@ -62,7 +61,6 @@ async fn skipping_verification_connects_without_the_ca() {
     let mut profile = Profile::from_url(&s.any_client).unwrap();
     profile.tls_insecure = true;
     ping(profile).await.unwrap();
-    // the URL spelling of the same switch
     ping(Profile::from_url(&format!("{}#insecure", s.any_client)).unwrap())
         .await
         .unwrap();
@@ -82,7 +80,6 @@ async fn a_client_certificate_is_presented() {
     profile.tls_files.key = Some(s.dir.join("client.key"));
     ping(profile.clone()).await.unwrap();
 
-    // a subscription connection is built the same way
     let manager = ConnectionManager::new(profile.clone());
     let client = manager.pubsub_client(&profile.addr()).unwrap();
     let mut pubsub = client.get_async_pubsub().await.unwrap();
@@ -97,8 +94,6 @@ async fn unusable_files_are_named_in_the_error() {
     let e = ping(profile.clone()).await.unwrap_err().to_string();
     assert!(e.contains("no-such-file.crt"), "{e}");
 
-    // a certificate without its key is a configuration error, not a
-    // handshake the server refuses later
     profile.tls_files.ca = Some(s.dir.join("ca.crt"));
     profile.tls_files.cert = Some(s.dir.join("client.crt"));
     let e = ping(profile).await.unwrap_err();

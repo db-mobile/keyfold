@@ -145,7 +145,6 @@ export function createFlatListModel(props: FlatListProps) {
     return ws;
   });
 
-  // Request missing windows once scrolling has settled.
   createEffect(() => {
     if (!settled()) return;
     for (const w of visibleWindows()) {
@@ -153,8 +152,6 @@ export function createFlatListModel(props: FlatListProps) {
     }
   });
 
-  // Lazy metadata for the rows on screen, batched per scroll stop (and
-  // again after a write, once the refetched windows are in place).
   createEffect(
     on([settled, visibleWindows, () => virtualizer.getVirtualItems().length, () => props.version], () => {
       if (!settled()) return;
@@ -181,7 +178,6 @@ export function createFlatListModel(props: FlatListProps) {
     }),
   );
 
-  // A write changed the index: refetch what is on screen, drop the rest.
   createEffect(
     on(
       () => props.version,
@@ -200,7 +196,6 @@ export function createFlatListModel(props: FlatListProps) {
     ),
   );
 
-  // While a scan runs the rows shift; refresh what is visible at most every 2 s.
   createEffect(
     on(
       () => props.progress,
@@ -208,8 +203,6 @@ export function createFlatListModel(props: FlatListProps) {
         if (!p) return;
         const active = p.phase === "scanning" || p.phase === "finishing" || p.phase === "paused";
         const now = Date.now();
-        // Nothing on screen yet: take every event so the first keys show as
-        // soon as the first merge lands, not after the 2 s throttle.
         const empty = total() === 0 && p.indexKeys > 0;
         if (p.phase === "complete" || p.phase === "stopped" || (active && (empty || now - lastScanRefresh > SCAN_REFRESH_MS))) {
           lastScanRefresh = now;

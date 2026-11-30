@@ -170,7 +170,6 @@ impl Session {
         }
         tracing::info!(id = self.id, "live updates on");
 
-        // status forwarder
         let s = Arc::clone(self);
         let app_status = app.clone();
         tokio::spawn(async move {
@@ -189,7 +188,6 @@ impl Session {
             }
         });
 
-        // event applier
         let s = Arc::clone(self);
         tokio::spawn(async move {
             let mut last_emit = Instant::now() - Duration::from_secs(1);
@@ -197,7 +195,6 @@ impl Session {
             let mut last_open = Instant::now() - Duration::from_secs(1);
             let mut pending_open = false;
             while let Some(batch) = events.recv().await {
-                // an event for the key in the value panel, whether or not it changes the index
                 if let Ok(open) = s.open_key.lock()
                     && let Some(k) = open.as_deref()
                 {
@@ -223,7 +220,6 @@ impl Session {
                     }
                     Err(e) => tracing::warn!("live batch failed: {e}"),
                 }
-                // tell the webview at most four times a second
                 if (pending_change.0 > 0 || pending_change.1 > 0) && last_emit.elapsed() >= Duration::from_millis(250) {
                     emit_index_changed(&app, s.id, "live", pending_change.0, pending_change.1);
                     let _ = app.emit("live:status", &s.live_status());

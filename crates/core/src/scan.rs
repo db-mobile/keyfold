@@ -468,8 +468,6 @@ impl ScanHandle {
     }
 }
 
-// ---- choosing the nodes ------------------------------------------------------
-
 /// The nodes a scan will read from, and notes for the user about the
 /// choice (a replica that was unreachable, for example).
 pub struct TargetPlan {
@@ -608,8 +606,6 @@ pub fn describe(nodes: &[ScanNode]) -> String {
         .join(", ")
 }
 
-// ---- the engine ---------------------------------------------------------------
-
 enum WriterMsg {
     Batch {
         node: usize,
@@ -661,7 +657,6 @@ async fn run(
     if nodes.is_empty() {
         return Err(Error::Scan("no node to scan".into()));
     }
-    // Where this scan keeps its cursors, and what completing it means.
     let slot = match (&config.subtree, config.sample) {
         (Some(_), Some(_)) => return Err(Error::Config("a scan is a subtree scan or a sample, not both".into())),
         (Some(prefix), None) => {
@@ -695,7 +690,6 @@ async fn run(
         ..Default::default()
     };
 
-    // DBSIZE per node may be denied; the progress bar then falls back to counts only.
     let mut dbsize_total: Option<u64> = None;
     for (i, n) in nodes.iter_mut().enumerate() {
         let d = match n.conn.raw(&commands::dbsize()).await {
@@ -711,8 +705,6 @@ async fn run(
     }
     progress.dbsize = dbsize_total;
 
-    // Generation: resume a running scan with the same shape on the same
-    // nodes, else start a new one.
     let mut ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
     ids.sort();
     let same_nodes = |stored: &[(String, u64)]| {
@@ -770,7 +762,6 @@ async fn run(
         }
     }
 
-    // Baseline round trip per node for the adaptive COUNT.
     let mut baselines = Vec::with_capacity(nodes.len());
     for n in nodes.iter_mut() {
         let mut baseline = Duration::MAX;
@@ -808,8 +799,6 @@ async fn run(
             .map_err(Error::Io)?
     };
 
-    // One task per node; they watch an internal control so the coordinator
-    // can stop them all when one fails.
     let (ictl_tx, ictl_rx) = watch::channel(Control::Run);
     let (events_tx, mut events_rx) = mpsc::unbounded_channel::<NodeEvent>();
     let mut running = 0usize;
@@ -839,7 +828,6 @@ async fn run(
     let mut outcome_phase = ScanPhase::Complete;
     let mut failure: Option<Error> = None;
     let mut stopped = false;
-    // a sample that has read enough stops its nodes and is complete
     let mut sampled = false;
     while running > 0 {
         tokio::select! {
@@ -962,7 +950,6 @@ impl NodeTask {
         }
 
         loop {
-            // Honour pause and stop between calls.
             loop {
                 let current = *self.control.borrow_and_update();
                 match current {
@@ -1011,7 +998,6 @@ impl NodeTask {
                 return Err(Error::Scan("index writer stopped".into()));
             }
 
-            // The normal profile watches the server's load.
             let mut gap = base_gap;
             if let Some(m) = &mut monitor {
                 if last_sample.elapsed() >= self.config.load_sample_every {
@@ -1202,7 +1188,6 @@ fn writer_loop(
         let pruned = match &slot {
             ScanSlot::Global => index.complete_generation(generation)?,
             ScanSlot::Subtree(prefix) => index.complete_subtree(prefix, generation)?,
-            // a sample that reached the end of a small database establishes nothing either
             ScanSlot::None => 0,
         };
         shared.pruned.store(pruned, Ordering::Relaxed);
@@ -1240,14 +1225,12 @@ mod tests {
             a.observe(Duration::from_millis(80), base);
         }
         assert_eq!(a.count(), 100);
-        // in the dead band nothing moves
         let before = a.count();
         a.observe(Duration::from_millis(8), base);
         a.observe(Duration::from_millis(8), base);
         a.observe(Duration::from_millis(8), base);
         a.observe(Duration::from_millis(8), base);
         assert_eq!(a.count(), before);
-        // a cap bounds the count without losing the learned value
         for _ in 0..40 {
             a.observe(Duration::from_millis(1), base);
         }
@@ -1262,26 +1245,20 @@ mod tests {
     fn load_monitor_backs_off_on_foreign_load_and_slow_log() {
         let mut m = LoadMonitor::default();
         m.baseline(Some(1000.0), Some(10));
-        // our own calls do not count as load
         assert_eq!(m.observe(Some(1400.0), 500.0, Some(10)), 0);
-        // foreign load up by more than half: back off
         assert_eq!(m.observe(Some(2000.0), 100.0, Some(10)), 1);
         assert_eq!(m.observe(Some(2000.0), 100.0, Some(10)), 2);
         assert_eq!(m.gap(Duration::from_millis(2)), Duration::from_millis(8));
         assert_eq!(m.count_cap(10_000), 2500);
-        // slow log growth alone backs off too
         assert_eq!(m.observe(Some(1000.0), 100.0, Some(11)), 3);
         assert!(m.note().unwrap().contains("slow log grew"));
-        // three calm samples step back one level
         assert_eq!(m.observe(Some(1000.0), 100.0, Some(11)), 3);
         assert_eq!(m.observe(Some(1000.0), 100.0, Some(11)), 3);
         assert_eq!(m.observe(Some(1000.0), 100.0, Some(11)), 2);
-        // without INFO the monitor never backs off on load
         let mut blind = LoadMonitor::default();
         blind.baseline(None, None);
         assert_eq!(blind.observe(None, 100.0, None), 0);
         assert_eq!(blind.gap(Duration::ZERO), Duration::ZERO);
-        // the fast profile still yields once backing off
         let mut fast = LoadMonitor::default();
         fast.baseline(Some(0.0), None);
         fast.observe(Some(500.0), 0.0, None);
