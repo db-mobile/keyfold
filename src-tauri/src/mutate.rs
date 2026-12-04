@@ -39,6 +39,9 @@ pub enum OpDto {
         value: String,
         keep_ttl: bool,
     },
+    JsonSet {
+        value: String,
+    },
     HashSet {
         field: String,
         #[serde(default)]
@@ -100,6 +103,7 @@ impl TryFrom<OpDto> for Op {
             OpDto::Expire { seconds } => Op::Expire { seconds },
             OpDto::Persist => Op::Persist,
             OpDto::SetString { value, keep_ttl } => Op::SetString { value: b(value), keep_ttl },
+            OpDto::JsonSet { value } => Op::JsonSet { value: b(value) },
             OpDto::HashSet { field, field_raw, value } => Op::HashSet {
                 field: exact(field, field_raw)?,
                 value: b(value),

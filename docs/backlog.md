@@ -112,10 +112,26 @@ that left it open and what it would take.
 
 ## Values (CONCEPT 6)
 
-- Module type viewers: JSON, search, time series, bloom, vector sets, for
-  both ecosystems' `TYPE` strings (step five); today they fall back to the
-  raw `DUMP` viewer.
-- msgpack and gzip decoding of string values (detection exists).
+- Module types have viewers since 2026-12-04 (JSON, Bloom and cuckoo
+  filters, top-k, count-min, t-digest, vector sets, time series), and gzip
+  and msgpack strings are decoded for reading. Still open: editing one
+  path of a JSON document (only the whole document, up to 1 MB, is
+  edited); a JSON document above 32 MB opens by path only and its
+  formatted text is held whole in the backend and the webview; writes to
+  the facts types and to time series (adding an item or a sample); the
+  members of a vector set, the items of a top-k, membership checks of a
+  filter; a time-series chart, range or aggregation; protobuf detection
+  (CONCEPT 6 names it); zstd, lz4 and snappy, which have no detection
+  either; deeper nesting than gzip around msgpack; the denied-command
+  handling of the native types is not repeated for module commands (the
+  server's error is shown). Search indexes are not keys and have no
+  `TYPE`: listing them (`FT._LIST`, `FT.INFO`) would be a view of its own,
+  not a value viewer.
+- On a cluster the 32 MB guard of a JSON document is skipped when the key
+  lives on another node than the one asked first (the memory question
+  does not follow the redirect; the read does).
+- The module tests run on the primary only: the cluster, TLS and sentinel
+  servers of the test setup load no modules.
 - Editing binary values (step seven). An existing binary field or member
   is addressed by its bytes; its value is still edited as lossy text.
 
@@ -183,11 +199,9 @@ that left it open and what it would take.
 - macOS and Windows builds are set up since 2026-11-30, as Resonance has
   them: a universal `.dmg`, NSIS installers for x64 and arm64, and a CI job
   that compiles the shell on both systems. The compile job passed on both
-  at its first run (2026-11-30). **The release jobs have not run yet**: the
-  universal binary, the arm64 cross-compile and the bundling into `.dmg`
-  and NSIS installers are first exercised by the 0.3.0 tag, or before it
-  by the workflow's manual run (`workflow_dispatch`), which builds every
-  platform and releases nothing.
+  at its first run (2026-11-30), and the release jobs (universal binary,
+  arm64 cross-compile, `.dmg` and NSIS bundling) passed with the 0.3.0 tag
+  on the same day. The installers themselves were not opened.
 - Still open for those systems: code signing and notarisation (Resonance
   has none either); tests and the smoke run are Linux only; a packaged CLI;
   on Windows no SSH agent, no user-only file permissions and no Unix
@@ -199,8 +213,10 @@ that left it open and what it would take.
   signed artifacts and `latest.json`, and the AUR, Homebrew and winget
   packages.
 - Frontend tests exist since 2026-11-22 (`npm test`, see ARCHITECTURE,
-  "Tests"). Still open: no tests for `valuePanelModel.ts`, `appModel.ts`,
-  `newKeyDialogModel.ts`, the jump palette's keyboard handling, the
+  "Tests"). `valuePanelModel.ts` has tests for the module viewers and the
+  decoded view since 2026-12-04, not for the native types, the editors or
+  live following; `newKeyDialogModel.ts` has them for the JSON type only.
+  Still open: no tests for `appModel.ts`, the jump palette's keyboard handling, the
   header's live toggle and the shared pieces in `src/ui/`; the virtualised
   lists are tested through their models only (jsdom has no layout), so
   nothing checks what is painted.

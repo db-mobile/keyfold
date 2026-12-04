@@ -1,6 +1,7 @@
 //! Values (CONCEPT section 6): one pipeline on selection, paged reads for
-//! collections, previews and chunks for strings, and a raw fallback for
-//! types without a viewer. Nothing here is ever called on hover.
+//! collections, previews and chunks for strings, the readers of the module
+//! types in the registry, and a raw fallback for types without a viewer.
+//! Nothing here is ever called on hover.
 
 use redis::Value;
 
@@ -8,6 +9,7 @@ use crate::capability::value_text;
 use crate::commands;
 use crate::connection::Conn;
 use crate::error::{Error, Result};
+use crate::registry::{self, Info, Viewer};
 
 /// Fields per page and bytes per string chunk.
 pub const PAGE: usize = 200;
@@ -30,6 +32,8 @@ pub struct KeyInfo {
 /// Inspect a key: `TYPE`, `TTL`, `MEMORY USAGE`, `OBJECT ENCODING` and the
 /// length commands of every native type, in one pipeline with errors
 /// ignored, so the right length comes back without a second round trip.
+/// A time series asks its own info command for its sample count; no
+/// module command is sent for a key of another type.
 pub async fn inspect(conn: &mut Conn, key: &[u8]) -> Result<KeyInfo> {
     let mut pipe = commands::pipeline();
     pipe.add_command(commands::key_type(key));
@@ -61,6 +65,11 @@ pub async fn inspect(conn: &mut Conn, key: &[u8]) -> Result<KeyInfo> {
         "zset" => int(7),
         "list" => int(8),
         "stream" => int(9),
+        other if registry::viewer_for(other) == Viewer::Series => facts(conn, key, other)
+            .await
+            .ok()
+            .and_then(|f| f.into_iter().find(|e| e.field == b"totalSamples"))
+            .and_then(|e| std::str::from_utf8(&e.value).ok().and_then(|n| n.parse().ok())),
         _ => None,
     };
     Ok(KeyInfo {
@@ -110,7 +119,8 @@ pub enum Cursor {
 
 /// Read one page of a collection. Hashes, sets and sorted sets use their
 /// `SCAN` family (with `MATCH` for `filter`); sorted sets can also be read
-/// by rank with scores, lists by index, streams by id.
+/// by rank with scores, lists by index, streams by id, time series by
+/// timestamp from the newest sample down.
 pub async fn page(conn: &mut Conn, key: &[u8], key_type: &str, cursor: Cursor, limit: usize, filter: Option<&[u8]>) -> Result<ValuePage> {
     let limit = limit.clamp(1, PAGE);
     match (key_type, cursor) {
@@ -223,7 +233,141 @@ pub async fn page(conn: &mut Conn, key: &[u8], key_type: &str, cursor: Cursor, l
                 done: n < limit,
             })
         }
+        (other, c) if registry::viewer_for(other) == Viewer::Series => {
+            let to = match c {
+                Cursor::Start => "+".to_string(),
+                Cursor::StreamId(last) => match last.parse::<i64>() {
+                    Ok(t) if t > 0 => (t - 1).to_string(),
+                    Ok(_) => {
+                        return Ok(ValuePage {
+                            done: true,
+                            ..Default::default()
+                        });
+                    }
+                    Err(_) => return Err(Error::Config(format!("series pages continue from a timestamp, not {last:?}"))),
+                },
+                other => return Err(Error::Config(format!("series pages take a timestamp cursor, not {other:?}"))),
+            };
+            let v = conn.raw(&commands::ts_revrange(key, &to, limit)).await?;
+            let Value::Array(items) = v else {
+                return Err(Error::reply("TS.REVRANGE", "expected an array"));
+            };
+            let mut entries = Vec::with_capacity(items.len());
+            for item in items {
+                let Value::Array(parts) = item else { continue };
+                let [time, sample] = &parts[..] else { continue };
+                entries.push(Entry {
+                    field: show(time).into_bytes(),
+                    value: show(sample).into_bytes(),
+                    score: None,
+                });
+            }
+            let n = entries.len();
+            let next = entries.last().map(|e| String::from_utf8_lossy(&e.field).into_owned());
+            Ok(ValuePage {
+                entries,
+                cursor: 0,
+                next,
+                done: n < limit,
+            })
+        }
         (other, _) => Err(Error::Config(format!("no pager for type {other:?}"))),
+    }
+}
+
+/// What a module type's info command says about a key, as name and value
+/// rows in the server's order. The reply is pairs in RESP2 and a map in
+/// RESP3; a nested value is written out on one line.
+pub async fn facts(conn: &mut Conn, key: &[u8], key_type: &str) -> Result<Vec<Entry>> {
+    let Some(info) = registry::lookup(key_type).and_then(|t| t.info) else {
+        return Err(Error::Config(format!("no facts for type {key_type:?}")));
+    };
+    let (cmd, name) = match info {
+        Info::Bloom => (commands::bf_info(key), "BF.INFO"),
+        Info::Cuckoo => (commands::cf_info(key), "CF.INFO"),
+        Info::TopK => (commands::topk_info(key), "TOPK.INFO"),
+        Info::CountMin => (commands::cms_info(key), "CMS.INFO"),
+        Info::TDigest => (commands::tdigest_info(key), "TDIGEST.INFO"),
+        Info::VectorSet => (commands::vinfo(key), "VINFO"),
+        Info::TimeSeries => (commands::ts_info(key), "TS.INFO"),
+    };
+    let pairs: Vec<(Value, Value)> = match conn.raw(&cmd).await? {
+        Value::Map(pairs) => pairs,
+        Value::Array(items) => {
+            let mut it = items.into_iter();
+            let mut pairs = Vec::new();
+            while let (Some(k), Some(v)) = (it.next(), it.next()) {
+                pairs.push((k, v));
+            }
+            pairs
+        }
+        Value::Nil => Vec::new(),
+        other => return Err(Error::reply(name, format!("{other:?}"))),
+    };
+    Ok(pairs
+        .into_iter()
+        .map(|(k, v)| Entry {
+            field: show(&k).into_bytes(),
+            value: show(&v).into_bytes(),
+            score: None,
+        })
+        .collect())
+}
+
+/// A reply value on one line: scalars as they are, lists in brackets, maps
+/// and lists of pairs as `name: value`.
+fn show(v: &Value) -> String {
+    match v {
+        Value::Nil => String::new(),
+        Value::Double(d) => d.to_string(),
+        Value::Boolean(b) => b.to_string(),
+        Value::BigNumber(n) => String::from_utf8_lossy(n).into_owned(),
+        Value::Array(items) | Value::Set(items) => {
+            let parts: Vec<String> = items.iter().map(show).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Value::Map(pairs) => {
+            let parts: Vec<String> = pairs.iter().map(|(k, v)| format!("{}: {}", show(k), show(v))).collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        other => value_text(other),
+    }
+}
+
+/// `MEMORY USAGE` of a key; `None` when the server does not say.
+pub async fn memory(conn: &mut Conn, key: &[u8]) -> Option<i64> {
+    match conn.raw(&commands::memory_usage(key)).await {
+        Ok(Value::Int(n)) => Some(n),
+        _ => None,
+    }
+}
+
+/// A JSON document as text the server formatted, or the matches of one
+/// path of it. `None` when the key or the path does not exist.
+pub async fn json(conn: &mut Conn, key: &[u8], path: Option<&str>) -> Result<Option<Vec<u8>>> {
+    match conn.raw(&commands::json_get(key, path)).await? {
+        Value::BulkString(b) => Ok(Some(b)),
+        Value::SimpleString(s) => Ok(Some(s.into_bytes())),
+        Value::VerbatimString { text, .. } => Ok(Some(text.into_bytes())),
+        Value::Nil => Ok(None),
+        other => Err(Error::reply("JSON.GET", format!("{other:?}"))),
+    }
+}
+
+/// A whole string value, read in chunks, for decoding. Refused above
+/// `limit` bytes.
+pub async fn string_whole(conn: &mut Conn, key: &[u8], limit: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let chunk = string_chunk(conn, key, out.len() as i64, CHUNK_BYTES).await?;
+        let n = chunk.len();
+        out.extend_from_slice(&chunk);
+        if out.len() > limit {
+            return Err(Error::Config(format!("the value is larger than {} MB", limit >> 20)));
+        }
+        if (n as i64) < CHUNK_BYTES {
+            return Ok(out);
+        }
     }
 }
 

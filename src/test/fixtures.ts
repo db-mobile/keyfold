@@ -1,7 +1,7 @@
 // Builders for the backend's payloads: a plausible default, with the
 // fields a test cares about passed in.
 
-import type { Connection, ConsoleReply, Databases, DeleteProgress, IndexInfo, LiveStatus, ScanProgress, StoredProfile } from "../api";
+import type { Connection, ConsoleReply, Databases, DeleteProgress, Entry, IndexInfo, KeyInfo, LiveStatus, ScanProgress, StoredProfile, ValuePage } from "../api";
 
 export const indexInfo = (over: Partial<IndexInfo> = {}): IndexInfo => ({
   keys: 0,
@@ -40,6 +40,7 @@ export const connection = (over: Partial<Connection> = {}): Connection => ({
   dbsize: 1000,
   usedMemory: 1 << 20,
   denied: [],
+  json: false,
   index: indexInfo(),
   indexMode: "full",
   indexModeAuto: false,
@@ -143,3 +144,22 @@ export const consoleReply = (over: Partial<ConsoleReply> = {}): ConsoleReply => 
   indexNote: null,
   ...over,
 });
+
+export const keyInfo = (over: Partial<KeyInfo> = {}): KeyInfo => ({
+  exists: true,
+  keyType: "string",
+  viewer: "string",
+  typeLabel: "string",
+  ttl: null,
+  mem: 96,
+  encoding: "raw",
+  length: 5,
+  kind: "text",
+  previewComplete: true,
+  previewBytes: 5,
+  ...over,
+});
+
+export const entry = (field: string, value = "", score: number | null = null): Entry => ({ field, fieldRaw: null, value, valueRaw: null, score });
+
+export const valuePage = (over: Partial<ValuePage> = {}): ValuePage => ({ entries: [], cursor: 0, next: null, done: true, ...over });

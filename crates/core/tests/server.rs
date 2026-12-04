@@ -848,6 +848,161 @@ async fn value_inspect_and_pages_cover_every_native_type() {
     assert_eq!(peek.len(), 4);
 }
 
+/// Whether the server knows a command, from `COMMAND INFO`.
+async fn has_command(conn: &mut Conn, name: &str) -> bool {
+    let mut c = redis::cmd("COMMAND");
+    c.arg("INFO").arg(name);
+    match conn.raw(&c).await {
+        Ok(Value::Array(items)) => items.first().is_some_and(|i| !matches!(i, Value::Nil)),
+        _ => false,
+    }
+}
+
+async fn run(conn: &mut Conn, args: &[&str]) -> Value {
+    let mut c = redis::cmd(args[0]);
+    for a in &args[1..] {
+        c.arg(*a);
+    }
+    conn.raw(&c).await.unwrap_or_else(|e| panic!("{args:?}: {e}"))
+}
+
+/// Module types (CONCEPT 10.1): the registry gives every type of both
+/// ecosystems a viewer, and each viewer reads what the server holds. A
+/// module the image does not ship is passed over; one it must ship
+/// (`KEYFOLD_EXPECT_MODULES`) fails the test when it is missing.
+#[tokio::test]
+async fn module_types_have_viewers() {
+    use keyfold_core::mutate::{self, Op};
+    use keyfold_core::registry::{self, Viewer};
+    use keyfold_core::value::{self, Cursor};
+    let Some((url, _guard)) = test_url().await else { return };
+    let (_m, mut conn) = connect(&url).await;
+    conn.raw(&testing::flushdb()).await.unwrap();
+
+    let json = has_command(&mut conn, "json.get").await;
+    let caps = capability::probe(&mut conn, 15).await.unwrap();
+    assert_eq!(caps.command("json.set") == keyfold_core::CommandState::Available, json);
+    if testing::module_expected("json", json) {
+        let doc = br#"{"name":"a","tags":["x","y"],"n":{"deep":1}}"#;
+        let o = mutate::apply(&mut conn, b"m:json", &Op::JsonSet { value: doc.to_vec() }, true)
+            .await
+            .unwrap();
+        assert!(o.exists());
+        assert_eq!(o.reply, "OK");
+        let info = value::inspect(&mut conn, b"m:json").await.unwrap();
+        assert_eq!(registry::viewer_for(&info.key_type), Viewer::Json, "{}", info.key_type);
+        let text = String::from_utf8(value::json(&mut conn, b"m:json", None).await.unwrap().unwrap()).unwrap();
+        assert!(text.starts_with("{\n  \"name\": \"a\","), "{text}");
+        assert!(text.contains("\n  \"tags\": [\n    \"x\",\n    \"y\"\n  ]"), "{text}");
+        let sub = String::from_utf8(value::json(&mut conn, b"m:json", Some("$.n.deep")).await.unwrap().unwrap()).unwrap();
+        assert_eq!(sub.split_whitespace().collect::<String>(), "[1]");
+        assert_eq!(value::json(&mut conn, b"m:missing", None).await.unwrap(), None);
+        let bad = mutate::apply(
+            &mut conn,
+            b"m:json",
+            &Op::JsonSet {
+                value: b"{not json".to_vec(),
+            },
+            true,
+        )
+        .await;
+        assert!(bad.is_err(), "{bad:?}");
+        let empty = mutate::apply(&mut conn, b"m:json", &Op::JsonSet { value: b"  ".to_vec() }, true).await;
+        assert!(empty.is_err());
+        let kept = value::json(&mut conn, b"m:json", Some("$.name")).await.unwrap().unwrap();
+        assert_eq!(String::from_utf8(kept).unwrap().split_whitespace().collect::<String>(), "[\"a\"]");
+    }
+
+    let bloom = has_command(&mut conn, "bf.info").await;
+    if testing::module_expected("bloom", bloom) {
+        run(&mut conn, &["BF.ADD", "m:bf", "x"]).await;
+        let info = value::inspect(&mut conn, b"m:bf").await.unwrap();
+        assert_eq!(registry::viewer_for(&info.key_type), Viewer::Facts, "{}", info.key_type);
+        let facts = value::facts(&mut conn, b"m:bf", &info.key_type).await.unwrap();
+        let get = |name: &str| {
+            facts
+                .iter()
+                .find(|e| e.field == name.as_bytes())
+                .map(|e| String::from_utf8_lossy(&e.value).into_owned())
+        };
+        assert_eq!(get("Capacity").as_deref(), Some("100"), "{facts:?}");
+        assert_eq!(get("Number of items inserted").as_deref(), Some("1"), "{facts:?}");
+        assert!(
+            value::page(&mut conn, b"m:bf", &info.key_type, Cursor::Start, 200, None)
+                .await
+                .is_err()
+        );
+    }
+
+    let sketches = has_command(&mut conn, "cf.info").await;
+    if sketches {
+        run(&mut conn, &["CF.ADD", "m:cf", "x"]).await;
+        run(&mut conn, &["TOPK.RESERVE", "m:topk", "3"]).await;
+        run(&mut conn, &["CMS.INITBYDIM", "m:cms", "10", "2"]).await;
+        run(&mut conn, &["TDIGEST.CREATE", "m:td"]).await;
+        for key in ["m:cf", "m:topk", "m:cms", "m:td"] {
+            let info = value::inspect(&mut conn, key.as_bytes()).await.unwrap();
+            assert_eq!(registry::viewer_for(&info.key_type), Viewer::Facts, "{key} is {}", info.key_type);
+            let facts = value::facts(&mut conn, key.as_bytes(), &info.key_type).await.unwrap();
+            assert!(facts.len() >= 2, "{key}: {facts:?}");
+            assert!(facts.iter().all(|e| !e.field.is_empty()), "{key}: {facts:?}");
+        }
+    }
+
+    let series = has_command(&mut conn, "ts.info").await;
+    if testing::module_expected("timeseries", series) {
+        run(&mut conn, &["TS.CREATE", "m:ts", "LABELS", "room", "a"]).await;
+        let mut pipe = commands::pipeline();
+        for i in 0..450 {
+            let mut c = redis::cmd("TS.ADD");
+            c.arg("m:ts").arg(i * 10).arg(i as f64 / 2.0);
+            pipe.add_command(c);
+        }
+        for r in conn.pipeline(&pipe).await.unwrap() {
+            r.unwrap();
+        }
+        let info = value::inspect(&mut conn, b"m:ts").await.unwrap();
+        assert_eq!(registry::viewer_for(&info.key_type), Viewer::Series, "{}", info.key_type);
+        assert_eq!(info.length, Some(450));
+        let facts = value::facts(&mut conn, b"m:ts", &info.key_type).await.unwrap();
+        let labels = facts.iter().find(|e| e.field == b"labels").expect("labels");
+        assert!(String::from_utf8_lossy(&labels.value).contains("room"), "{labels:?}");
+        let mut cursor = Cursor::Start;
+        let mut times = Vec::new();
+        for _ in 0..10 {
+            let p = value::page(&mut conn, b"m:ts", &info.key_type, cursor.clone(), 200, None)
+                .await
+                .unwrap();
+            times.extend(p.entries.iter().map(|e| String::from_utf8_lossy(&e.field).parse::<i64>().unwrap()));
+            if times.len() == 1 {
+                assert_eq!(p.entries[0].value, b"224.5");
+            }
+            if p.done {
+                break;
+            }
+            cursor = Cursor::StreamId(p.next.unwrap());
+        }
+        assert_eq!(times.len(), 450);
+        assert_eq!(times.first(), Some(&4490));
+        assert_eq!(times.last(), Some(&0));
+        assert!(times.windows(2).all(|w| w[0] > w[1]));
+    }
+
+    let vectors = has_command(&mut conn, "vinfo").await;
+    if testing::module_expected("vectorset", vectors) {
+        run(&mut conn, &["VADD", "m:vs", "VALUES", "2", "1", "0", "a"]).await;
+        let info = value::inspect(&mut conn, b"m:vs").await.unwrap();
+        assert_eq!(registry::viewer_for(&info.key_type), Viewer::Facts, "{}", info.key_type);
+        let facts = value::facts(&mut conn, b"m:vs", &info.key_type).await.unwrap();
+        let dim = facts.iter().find(|e| e.field == b"vector-dim").expect("vector-dim");
+        assert_eq!(dim.value, b"2");
+    }
+
+    let plain = value::inspect(&mut conn, b"m:none").await.unwrap();
+    assert!(!plain.exists);
+    assert!(value::facts(&mut conn, b"m:none", "hash").await.is_err());
+}
+
 /// A glob verified against the server adds keys the index missed and
 /// removes keys the server no longer has, without touching other keys.
 /// Key names are byte strings (CONCEPT 3.1): names that are not UTF-8

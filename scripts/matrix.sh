@@ -9,8 +9,8 @@ cd "$(dirname "$0")/.."
 MATRIX=(
   "redis:7.2|redis"
   "redis:8|redis"
-  "valkey/valkey:8|valkey"
-  "valkey/valkey:9|valkey"
+  "valkey/valkey-bundle:8|valkey"
+  "valkey/valkey-bundle:9|valkey"
 )
 
 status=0

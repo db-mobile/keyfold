@@ -51,13 +51,14 @@ Most key browsers load pages of `SCAN` results into the window and stop being us
 ### Values
 
 - **Viewers for every native type:** strings, hashes, sets, sorted sets, lists and streams. Collections are paged, so a hash with four million fields opens as quickly as one with four.
-- **Strings by content:** pretty-printed JSON, text, or a hex dump for binary data. Large values load a preview first and the rest on request.
-- **Unknown and module types** fall back to a raw view instead of an error.
+- **Strings by content:** pretty-printed JSON, text, or a hex dump for binary data. Large values load a preview first and the rest on request. Gzip and msgpack values can be read decoded.
+- **Module types of both servers:** JSON documents (whole, or one path) on Redis 8 and Valkey's JSON module; Bloom filters on both; cuckoo filters, top-k, count-min sketches, t-digests, vector sets and time series on Redis 8.
+- **Unknown types** fall back to a raw view instead of an error.
 
 ### Editing
 
 - **Keys:** create, rename, set or remove the expiry, delete.
-- **Contents:** edit strings and JSON, add, change and remove hash fields, set and sorted-set members, list items and stream entries.
+- **Contents:** edit strings and JSON documents, add, change and remove hash fields, set and sorted-set members, list items and stream entries.
 - **Pattern delete** with an exact count and a preview of the affected keys before anything happens, then batched `UNLINK` with progress, pause and cancel.
 - **Write-through:** every change updates the index in the same action, so the tree never shows a key you just deleted.
 

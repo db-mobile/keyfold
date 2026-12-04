@@ -64,7 +64,9 @@ export default function ValuePanel(props: ValuePanelProps) {
                   <span class="badge error">Gone, removed from the index</span>
                 </Show>
                 <Show when={i().exists}>
-                  <span class="badge accent">{i().keyType}</span>
+                  <span class="badge accent" title={i().keyType}>
+                    {m.typeName(i())}
+                  </span>
                   <Show when={i().encoding}>
                     <span>{i().encoding}</span>
                   </Show>
@@ -163,6 +165,57 @@ export default function ValuePanel(props: ValuePanelProps) {
             </Show>
           </div>
         </Show>
+        <Show when={m.isJson()}>
+          <div class="value-tools">
+            <div class="search-entry">
+              <Icon name="search" />
+              <input
+                class="entry compact monospace"
+                type="text"
+                placeholder="Path, for example $.items[0]"
+                aria-label="Path"
+                value={m.path()}
+                onChange={(e) => m.setPath(e.currentTarget.value)}
+                spellcheck={false}
+              />
+            </div>
+          </div>
+        </Show>
+        <Show when={m.isSeries()}>
+          <div class="value-tools">
+            <div class="view-switcher" role="tablist" aria-label="View">
+              <button class="view-switcher-btn" classList={{ active: !m.seriesInfo() }} role="tab" aria-selected={!m.seriesInfo()} onClick={m.showSamples}>
+                Samples
+              </button>
+              <button class="view-switcher-btn" classList={{ active: m.seriesInfo() }} role="tab" aria-selected={m.seriesInfo()} onClick={m.showSeriesInfo}>
+                Info
+              </button>
+            </div>
+          </div>
+        </Show>
+        <Show when={m.canDecode()}>
+          <div class="value-tools">
+            <Show
+              when={m.isDecoded()}
+              fallback={
+                <Show when={m.canDecodeAtAll()} fallback={<span class="caption dim-label">Too large to decode, the limit is {m.cap()}</span>}>
+                  <button class="button small" onClick={m.decode} disabled={m.loading()}>
+                    {m.decodeLabel()}
+                  </button>
+                </Show>
+              }
+            >
+              <div class="view-switcher" role="tablist" aria-label="View">
+                <button class="view-switcher-btn" classList={{ active: !m.raw() }} role="tab" aria-selected={!m.raw()} onClick={m.showDecoded}>
+                  Decoded
+                </button>
+                <button class="view-switcher-btn" classList={{ active: m.raw() }} role="tab" aria-selected={m.raw()} onClick={m.showRaw}>
+                  Raw
+                </button>
+              </div>
+            </Show>
+          </div>
+        </Show>
         <Show when={m.canLoadFull()}>
           <div class="value-tools">
             <button class="button small" onClick={m.loadFull} disabled={m.loading()}>
@@ -201,9 +254,11 @@ export default function ValuePanel(props: ValuePanelProps) {
                                 <Icon name="pencil" size={12} />
                               </button>
                             </Show>
-                            <button class="btn-icon" title="Remove" aria-label="Remove" disabled={m.busy()} onClick={() => m.removeRow(item(), r())}>
-                              <Icon name="x" size={12} />
-                            </button>
+                            <Show when={m.rowRemovable()}>
+                              <button class="btn-icon" title="Remove" aria-label="Remove" disabled={m.busy()} onClick={() => m.removeRow(item(), r())}>
+                                <Icon name="x" size={12} />
+                              </button>
+                            </Show>
                           </span>
                         </div>
                       </Match>

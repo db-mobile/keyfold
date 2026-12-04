@@ -66,6 +66,7 @@ pub const PROBED_COMMANDS: &[&str] = &[
     "config|set",
     "slowlog|len",
     "psubscribe",
+    "json.set",
 ];
 
 /// A replica the primary lists in `INFO replication`.

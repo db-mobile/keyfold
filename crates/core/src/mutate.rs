@@ -40,6 +40,10 @@ pub enum Op {
         value: Vec<u8>,
         keep_ttl: bool,
     },
+    /// Replace a JSON document, or create one; the value is JSON text.
+    JsonSet {
+        value: Vec<u8>,
+    },
     HashSet {
         field: Vec<u8>,
         value: Vec<u8>,
@@ -89,6 +93,7 @@ impl Op {
             Op::Expire { .. } => "EXPIRE",
             Op::Persist => "PERSIST",
             Op::SetString { .. } => "SET",
+            Op::JsonSet { .. } => "JSON.SET",
             Op::HashSet { .. } => "HSET",
             Op::HashDel { .. } => "HDEL",
             Op::SetAdd { .. } => "SADD",
@@ -116,6 +121,9 @@ impl Op {
         match self {
             Op::Expire { seconds } if *seconds <= 0 => Err(Error::Config("expiry must be positive; use persist to remove it".into())),
             Op::Rename { to } if to.is_empty() => Err(Error::Config("new name is empty".into())),
+            Op::JsonSet { value } if value.iter().all(u8::is_ascii_whitespace) => {
+                Err(Error::Config("a JSON document cannot be empty".into()))
+            }
             Op::StreamAdd { fields } if fields.is_empty() => Err(Error::Config("a stream entry needs at least one field".into())),
             _ => Ok(()),
         }
@@ -173,6 +181,9 @@ pub async fn apply(conn: &mut Conn, key: &[u8], op: &Op, use_unlink: bool) -> Re
         }
         Op::SetString { value, keep_ttl } => {
             pipe.add_command(write::set(key, value, *keep_ttl));
+        }
+        Op::JsonSet { value } => {
+            pipe.add_command(write::json_set(key, value));
         }
         Op::HashSet { field, value } => {
             pipe.add_command(write::hset(key, field, value));

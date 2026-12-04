@@ -42,9 +42,30 @@ SENTINEL_REPLICA=$((PORT + 5))
 SENTINEL_BASE=$((PORT + 6))
 TLS_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/test-tls"
 
+# The primary and its replica load the modules their image ships, so the
+# module type viewers have keys to read: JSON, Bloom and time series on
+# Redis 8, JSON and Bloom on the Valkey bundle. Neither image loads them
+# when the server is started through `sh -c`.
+LOAD_MODULES='mods=""
+  for m in /usr/local/lib/redis/modules/rejson.so /usr/local/lib/redis/modules/redisbloom.so \
+    /usr/local/lib/redis/modules/redistimeseries.so /usr/lib/valkey/libjson.so /usr/lib/valkey/libvalkey_bloom.so; do
+    if [ -s "$m" ]; then mods="$mods --loadmodule $m"; fi
+  done
+  '
+
+# The modules an image must offer; a module test fails when one is missing.
+expected_modules() {
+  case "$1" in
+    redis:8*) echo "json,bloom,timeseries,vectorset" ;;
+    valkey/valkey-bundle:*) echo "json,bloom" ;;
+    *) echo "" ;;
+  esac
+}
+
 env_lines() {
   echo "KEYFOLD_TEST_URL=redis://127.0.0.1:${PORT}/15"
   echo "KEYFOLD_TEST_REPLICA=1"
+  echo "KEYFOLD_EXPECT_MODULES=$(expected_modules "$(docker inspect --format '{{.Config.Image}}' keyfold-srv-primary 2>/dev/null || true)")"
   echo "KEYFOLD_TEST_CLUSTER_URL=redis://127.0.0.1:${CLUSTER_BASE}/0"
   echo "KEYFOLD_TEST_UNIX_URL=unix://${SOCK_DIR}/primary.sock?db=15"
   echo "KEYFOLD_TEST_SENTINELS=127.0.0.1:1,127.0.0.1:${SENTINEL_BASE},127.0.0.1:$((SENTINEL_BASE + 1)),127.0.0.1:$((SENTINEL_BASE + 2))"
@@ -198,11 +219,11 @@ start() {
   start_sentinel "$image"
   mkdir -p "$SOCK_DIR"
   docker run -d --rm --name keyfold-srv-primary --network host -v "$SOCK_DIR:/sock" "$image" \
-    sh -c 'exec $(command -v valkey-server || command -v redis-server) --port '"$PORT"' --bind 127.0.0.1 --save "" --appendonly no \
-      --unixsocket /sock/primary.sock --unixsocketperm 777' >/dev/null
+    sh -c "$LOAD_MODULES"'exec $(command -v valkey-server || command -v redis-server) --port '"$PORT"' --bind 127.0.0.1 --save "" --appendonly no \
+      --unixsocket /sock/primary.sock --unixsocketperm 777 $mods' >/dev/null
   docker run -d --rm --name keyfold-srv-replica --network host "$image" \
-    sh -c 'exec $(command -v valkey-server || command -v redis-server) --port '"$REPLICA_PORT"' --bind 127.0.0.1 --save "" --appendonly no \
-      --replicaof 127.0.0.1 '"$PORT"' --replica-announce-ip 127.0.0.1 --replica-announce-port '"$REPLICA_PORT" >/dev/null
+    sh -c "$LOAD_MODULES"'exec $(command -v valkey-server || command -v redis-server) --port '"$REPLICA_PORT"' --bind 127.0.0.1 --save "" --appendonly no \
+      --replicaof 127.0.0.1 '"$PORT"' --replica-announce-ip 127.0.0.1 --replica-announce-port '"$REPLICA_PORT"' $mods' >/dev/null
   docker run -d --rm --name keyfold-srv-cluster --network host "$image" sh -c '
     srv=$(command -v valkey-server || command -v redis-server)
     cli=$(command -v valkey-cli || command -v redis-cli)

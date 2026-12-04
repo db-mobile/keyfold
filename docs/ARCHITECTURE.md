@@ -32,7 +32,7 @@ levels; crates, binary and app identifier (`dev.keyfold.app`) follow it.
 | `docs/commands.md` | every server command the backend sends, reads and writes, for ACL authors (checked by a test) |
 | `docs/backlog.md` | open items from steps one to eight: concept findings to decide, missing features, deferred work |
 | `scripts/servers.sh` | starts a primary, a replica of it and a six-node cluster for one image, on the host network |
-| `scripts/matrix.sh` | runs the test suite against Redis 7.2, Redis 8, Valkey 8 and Valkey 9 in Docker, each with replica and cluster |
+| `scripts/matrix.sh` | runs the test suite against Redis 7.2, Redis 8, Valkey 8 and Valkey 9 in Docker, each with replica and cluster; the Valkey images are `valkey/valkey-bundle`, which ship the JSON and Bloom modules |
 | `scripts/bench.sh` | generates a 10M-key database and times a cold scan, a rescan and a tree window |
 | `assets/icons/` | the app icon: `icon.svg` is the master, every other file there is generated from it |
 | `scripts/regenerate-icons.sh` | regenerates the icon bitmaps, `icon.icns` and `icon.ico` from `assets/icons/icon.svg` (`npm run icons:regen`); needs `rsvg-convert` |
@@ -76,7 +76,14 @@ the replica and cluster tests also need `KEYFOLD_TEST_REPLICA=1` and
 `scripts/servers.sh` prints. A test whose server is not named skips
 itself; with `KEYFOLD_EXPECT_REACH=1`, which `scripts/matrix.sh` and CI
 set, it fails instead, so a server that did not start cannot pass as a
-green run:
+green run.
+
+The primary and its replica load the modules their image ships (JSON,
+Bloom and time series on Redis 8; JSON and Bloom on the Valkey bundle;
+none on Redis 7.2), and `scripts/servers.sh` prints which ones the image
+must offer as `KEYFOLD_EXPECT_MODULES`. The test of the module types
+passes over a module the server lacks and fails when a named one is
+missing:
 
 ```sh
 KEYFOLD_TEST_URL=redis://127.0.0.1:6379/15 cargo test --workspace
@@ -636,8 +643,29 @@ preview over the IPC as raw bytes (`tauri::ipc::Response`, no JSON), the
 content kind is decided on the preview (JSON, text, gzip, msgpack, binary)
 and picks the viewer: pretty-printed JSON when complete and under 1 MB,
 virtualised text lines, or a virtualised hex dump. "Load full" streams the
-rest in 1 MB chunks up to 32 MB. Types without a viewer (module types)
-fall back to a raw view with the `DUMP` size and a hex peek.
+rest in 1 MB chunks up to 32 MB. Types without a viewer fall back to a raw
+view with the `DUMP` size and a hex peek.
+
+A gzip or msgpack string is decoded in the backend for reading
+(`crates/core/src/decode.rs`): gzip is inflated, msgpack is written out as
+indented JSON, in that order and each at most once, with the output cut at
+32 MB. Up to 1 MB this happens on selection, above it on a button; the
+panel switches between "Decoded" and "Raw" and never edits the decoded
+form. The reply crosses the IPC as bytes: one line of JSON (the steps
+undone, the kind of the result, whether it was cut), then the content.
+
+Module types are rows of the registry (`crates/core/src/registry.rs`), by
+the `TYPE` strings both servers report, and three viewers serve them all:
+
+| Viewer | Types | What it reads |
+|---|---|---|
+| `json` | `ReJSON-RL` (Redis 8, Valkey's JSON module) | `JSON.GET` with the server's formatting, whole or one path from the path box; refused without a path above 32 MB of `MEMORY USAGE`. The whole document is edited as text up to 1 MB and saved with `JSON.SET key $` |
+| `facts` | `MBbloom--`, `bloomfltr`, `MBbloomCF`, `TopK-TYPE`, `CMSk-TYPE`, `TDIS-TYPE`, `vectorset` | the type's info command as name and value rows, read-only |
+| `series` | `TSDB-TYPE` | `TS.REVRANGE` pages of 200 from the newest sample down, and `TS.INFO` under "Info"; the sample count in the header comes from `TS.INFO` |
+
+A new type is a row in that table when one of the viewers fits. A module
+command is only sent for a key of its type, so a server without the module
+never sees one. Search indexes are not keys and have no viewer.
 
 ### Search and jump to key
 
@@ -806,8 +834,7 @@ after the write. `scripts/servers.sh` boots the primary, replica and
 six-node cluster of one image in about five seconds.
 
 Not in these steps: sorting the flat list by other columns, filters, caching
-the lazily fetched metadata into the index, module type viewers (JSON,
-search, time series, bloom), msgpack and gzip decoding, folding search
+the lazily fetched metadata into the index, folding search
 results (CONCEPT 5.6 "later"), persisting the trigram setting on a profile
 (it lives with the index file until profiles exist), verifying regex
 results on the server, editing binary values, typing a key name or a

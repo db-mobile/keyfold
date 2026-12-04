@@ -59,10 +59,10 @@ jobs:
             image: redis:8
             expect: redis
           - name: valkey-8
-            image: valkey/valkey:8
+            image: valkey/valkey-bundle:8
             expect: valkey
           - name: valkey-9
-            image: valkey/valkey:9
+            image: valkey/valkey-bundle:9
             expect: valkey
     steps:
       - uses: actions/checkout@v5

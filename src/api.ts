@@ -71,6 +71,8 @@ export interface Connection {
   usedMemory: number | null;
   /// Commands the server's ACL refused in this session, e.g. `unlink`, `memory|usage`.
   denied: string[];
+  /// The server has a JSON type.
+  json: boolean;
   index: IndexInfo;
   indexMode: IndexMode;
   /// The mode was chosen by the database's size, not by the profile.
@@ -434,7 +436,9 @@ export type FoldRule = "force" | "forbid" | "none";
 export interface KeyInfo {
   exists: boolean;
   keyType: string;
-  viewer: "string" | "hash" | "set" | "zset" | "list" | "stream" | "raw";
+  viewer: "string" | "hash" | "set" | "zset" | "list" | "stream" | "json" | "facts" | "series" | "raw";
+  /// What the type registry calls the type, when it knows it.
+  typeLabel: string | null;
   ttl: number | null;
   mem: number | null;
   encoding: string | null;
@@ -460,6 +464,23 @@ export interface ValuePage {
 }
 
 export type ValueCursor = { kind: "scan"; value: number } | { kind: "rank"; value: number } | { kind: "streamId"; value: string };
+
+/// A gzip or msgpack string after decoding.
+export interface DecodedValue {
+  /// The encodings undone, outermost first.
+  steps: string[];
+  kind: NonNullable<KeyInfo["kind"]>;
+  /// The output was cut at the size limit.
+  truncated: boolean;
+  bytes: Uint8Array;
+}
+
+/// Split the reply of `value_decoded`: one line of JSON, then the bytes.
+export function parseDecoded(reply: Uint8Array): DecodedValue {
+  const end = reply.indexOf(10);
+  const head = JSON.parse(new TextDecoder().decode(reply.subarray(0, end))) as Omit<DecodedValue, "bytes">;
+  return { ...head, bytes: reply.subarray(end + 1) };
+}
 
 export interface DumpInfo {
   length: number;
@@ -550,6 +571,7 @@ export type MutationOp =
   | { op: "expire"; seconds: number }
   | { op: "persist" }
   | { op: "setString"; value: string; keepTtl: boolean }
+  | { op: "jsonSet"; value: string }
   | { op: "hashSet"; field: string; fieldRaw?: string | null; value: string }
   | { op: "hashDel"; field: string; fieldRaw?: string | null }
   | { op: "setAdd"; member: string }
@@ -731,6 +753,10 @@ export const api = {
   valueChunk: (id: number, key: KeyRef, offset: number, len: number) =>
     invoke<ArrayBuffer>("value_chunk", { id, key, offset, len }).then((b) => new Uint8Array(b)),
   valueDump: (id: number, key: KeyRef) => invoke<DumpInfo>("value_dump", { id, key }),
+  valueFacts: (id: number, key: KeyRef, keyType: string) => invoke<ValuePage>("value_facts", { id, key, keyType }),
+  valueJson: (id: number, key: KeyRef, path: string | null) =>
+    invoke<ArrayBuffer>("value_json", { id, key, path }).then((b) => new Uint8Array(b)),
+  valueDecoded: (id: number, key: KeyRef) => invoke<ArrayBuffer>("value_decoded", { id, key }).then((b) => parseDecoded(new Uint8Array(b))),
   search: (id: number, query: string, after: string | null, afterRaw: string | null, fresh: boolean, limit = WINDOW) =>
     invoke<SearchPage>("search", { id, query, after, afterRaw, limit, fresh }),
   searchCount: (id: number, query: string) => invoke<number | null>("search_count", { id, query }),

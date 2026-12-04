@@ -38,6 +38,25 @@ is denied (`NOPERM`).
 | `XLEN`, `XRANGE` | stream size and pages (`COUNT` bounded) |
 | `DUMP` | size and raw peek of a type without a viewer |
 
+## Module types (CONCEPT 10.1, the type registry)
+
+Sent only for a key whose `TYPE` the registry
+(`crates/core/src/registry.rs`) maps to one of them, so a server without
+the module never sees its commands. `JSON.SET` is also asked about on
+connect (`COMMAND INFO`), to know whether a JSON key can be created.
+
+| Command | Purpose |
+|---|---|
+| `JSON.GET` | a JSON document (`ReJSON-RL`) or one path of it, formatted by the server with `INDENT`, `NEWLINE` and `SPACE` |
+| `BF.INFO` | facts of a Bloom filter (`MBbloom--` on Redis, `bloomfltr` on Valkey) |
+| `CF.INFO` | facts of a cuckoo filter (`MBbloomCF`) |
+| `TOPK.INFO` | facts of a top-k sketch (`TopK-TYPE`) |
+| `CMS.INFO` | facts of a count-min sketch (`CMSk-TYPE`) |
+| `TDIGEST.INFO` | facts of a t-digest (`TDIS-TYPE`) |
+| `VINFO` | facts of a vector set (`vectorset`) |
+| `TS.INFO` | facts of a time series (`TSDB-TYPE`), its sample count among them |
+| `TS.REVRANGE` | samples of a time series, newest first, 200 per page (`COUNT` bounded) |
+
 ## Cluster and replicas (CONCEPT 4 and 10.1)
 
 | Command | Purpose |
@@ -111,6 +130,7 @@ Prod-tagged connections confirm every write in the UI.
 | `RENAME` | rename a key |
 | `EXPIRE`, `PERSIST` | set or remove an expiry |
 | `SET` | edit a string (`KEEPTTL` keeps its expiry) or create one; the generator writes test data with it |
+| `JSON.SET` | replace a JSON document at its root, or create one |
 | `HSET`, `HDEL` | hash fields |
 | `SADD`, `SREM` | set members |
 | `ZADD`, `ZREM` | sorted set members |
@@ -138,6 +158,11 @@ ACL SETUSER browser on >secret ~* +ping +info +dbsize +command|info +scan +type 
 To switch databases from the header add `+select` (the handshake sends it for
 every database but 0) and `+config|get` for the number of databases.
 
+For the module types add what the server has of `+json.get +bf.info +cf.info
++topk.info +cms.info +tdigest.info +vinfo +ts.info +ts.revrange` (an ACL
+rule that names a command the server does not know is refused). Without
+them such a key shows the error the server gave.
+
 For live updates add `+config|get +psubscribe +punsubscribe &__keyevent@*__:*`
 (and `+config|set` only if the app may turn notifications on).
 
@@ -156,4 +181,5 @@ ACL SETUSER editor on >secret ~* +@read-browser +unlink +del +rename +expire +pe
 ```
 
 (`@read-browser` stands for the browse list above; `FLUSHDB` and `FLUSHALL`
-are deliberately left out of the example.)
+are deliberately left out of the example. Add `+json.set` where the server
+has a JSON type.)

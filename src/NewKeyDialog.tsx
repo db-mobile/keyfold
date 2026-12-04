@@ -36,6 +36,9 @@ export default function NewKeyDialog(props: NewKeyDialogProps) {
             <span class="form-label">Type</span>
             <Select value={m.type()} onChange={(e) => m.setType(e.currentTarget.value)}>
               <option value="string">String</option>
+              <Show when={m.hasJson()}>
+                <option value="json">JSON</option>
+              </Show>
               <option value="hash">Hash</option>
               <option value="set">Set</option>
               <option value="zset">Sorted set</option>
@@ -47,7 +50,7 @@ export default function NewKeyDialog(props: NewKeyDialogProps) {
         <Switch>
           <Match when={m.isString()}>
             <label class="form-group">
-              <span class="form-label">Value</span>
+              <span class="form-label">{m.valueLabel()}</span>
               <textarea class="entry monospace" rows={4} value={m.a()} onInput={(e) => m.setA(e.currentTarget.value)} spellcheck={false} />
             </label>
           </Match>

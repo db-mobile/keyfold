@@ -113,6 +113,8 @@ pub struct ConnectionDto {
     /// Commands the server's ACL refused in this session (`NOPERM`), in
     /// the notation of `COMMAND INFO` (`unlink`, `memory|usage`).
     pub denied: Vec<String>,
+    /// The server has a JSON type (`JSON.SET` is a command it knows).
+    pub json: bool,
     pub index: IndexInfo,
     /// `full`, `onDemand` or `none`
     pub index_mode: &'static str,
@@ -579,6 +581,7 @@ impl Session {
             dbsize,
             used_memory: self.caps.used_memory,
             denied: self.caps.denied.list(),
+            json: self.caps.command("json.set") == keyfold_core::CommandState::Available,
             index: self.index_info()?,
             index_mode: self.index_mode.as_str(),
             index_mode_auto: self.index_mode_auto,

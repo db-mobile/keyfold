@@ -235,6 +235,75 @@ pub fn dump(key: &[u8]) -> Cmd {
     c
 }
 
+/// `JSON.GET key INDENT "  " NEWLINE "\n" SPACE " " [path]`: a JSON document
+/// or one path of it, formatted by the server. Without a path the reply is
+/// the root itself; with a JSONPath it is the array of matches.
+pub fn json_get(key: &[u8], path: Option<&str>) -> Cmd {
+    let mut c = redis::cmd("JSON.GET");
+    c.arg(key).arg("INDENT").arg("  ").arg("NEWLINE").arg("\n").arg("SPACE").arg(" ");
+    if let Some(p) = path {
+        c.arg(p);
+    }
+    c
+}
+
+/// `BF.INFO key`: facts of a Bloom filter, on Redis and on Valkey's module.
+pub fn bf_info(key: &[u8]) -> Cmd {
+    let mut c = redis::cmd("BF.INFO");
+    c.arg(key);
+    c
+}
+
+/// `CF.INFO key`: facts of a cuckoo filter.
+pub fn cf_info(key: &[u8]) -> Cmd {
+    let mut c = redis::cmd("CF.INFO");
+    c.arg(key);
+    c
+}
+
+/// `TOPK.INFO key`: facts of a top-k sketch.
+pub fn topk_info(key: &[u8]) -> Cmd {
+    let mut c = redis::cmd("TOPK.INFO");
+    c.arg(key);
+    c
+}
+
+/// `CMS.INFO key`: facts of a count-min sketch.
+pub fn cms_info(key: &[u8]) -> Cmd {
+    let mut c = redis::cmd("CMS.INFO");
+    c.arg(key);
+    c
+}
+
+/// `TDIGEST.INFO key`: facts of a t-digest.
+pub fn tdigest_info(key: &[u8]) -> Cmd {
+    let mut c = redis::cmd("TDIGEST.INFO");
+    c.arg(key);
+    c
+}
+
+/// `VINFO key`: facts of a vector set.
+pub fn vinfo(key: &[u8]) -> Cmd {
+    let mut c = redis::cmd("VINFO");
+    c.arg(key);
+    c
+}
+
+/// `TS.INFO key`: facts of a time series, its sample count among them.
+pub fn ts_info(key: &[u8]) -> Cmd {
+    let mut c = redis::cmd("TS.INFO");
+    c.arg(key);
+    c
+}
+
+/// `TS.REVRANGE key - to COUNT count`: samples of a time series, newest
+/// first, from `to` (a timestamp or `+`) downwards.
+pub fn ts_revrange(key: &[u8], to: &str, count: usize) -> Cmd {
+    let mut c = redis::cmd("TS.REVRANGE");
+    c.arg(key).arg("-").arg(to).arg("COUNT").arg(count);
+    c
+}
+
 /// Write commands (CONCEPT section 7, write-through; section 8, safety).
 /// Every mutation the browser performs is one of these, so an operator can
 /// grant exactly the writes they allow. Pattern deletes are batched
@@ -289,6 +358,13 @@ pub mod write {
         if keep_ttl {
             c.arg("KEEPTTL");
         }
+        c
+    }
+
+    /// `JSON.SET key $ value`: replace a JSON document, or create one.
+    pub fn json_set(key: &[u8], value: &[u8]) -> Cmd {
+        let mut c = redis::cmd("JSON.SET");
+        c.arg(key).arg("$").arg(value);
         c
     }
 
@@ -405,6 +481,21 @@ pub mod testing {
             panic!("{why}, and KEYFOLD_EXPECT_REACH=1 forbids skipping");
         }
         eprintln!("{why}; skipping");
+    }
+
+    /// A test of a module type runs where the module is loaded. Without
+    /// the module it returns false and the test passes empty, unless
+    /// `KEYFOLD_EXPECT_MODULES` (set by `scripts/servers.sh` from the image)
+    /// names it: then the missing module is a failure.
+    pub fn module_expected(name: &str, present: bool) -> bool {
+        let expected = std::env::var("KEYFOLD_EXPECT_MODULES").unwrap_or_default();
+        if !present && expected.split(',').any(|m| m.trim() == name) {
+            panic!("the server lacks the {name} module that KEYFOLD_EXPECT_MODULES names");
+        }
+        if !present {
+            eprintln!("the server has no {name} module; nothing to test");
+        }
+        present
     }
 
     /// `SET key value`

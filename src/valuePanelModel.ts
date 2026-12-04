@@ -7,6 +7,12 @@
 // is rendered through the same virtualiser, so the DOM never holds more
 // than the rows on screen.
 //
+// Module types come through three more viewers: a JSON document is text
+// the server formatted (whole, or one path of it), "facts" are the name
+// and value rows of a type's info command, and a time series pages its
+// samples from the newest down. A gzip or msgpack string can be read
+// decoded; the decoded view is never edited.
+//
 // Writes (CONCEPT section 7): every edit here is one `mutate` call that
 // the backend writes through to the index; the panel reloads the key
 // afterwards. Deleting a key always confirms; prod confirms every write.
@@ -22,6 +28,7 @@ import {
   MAX_FULL_BYTES,
   PREVIEW_BYTES,
   type Connection,
+  type DecodedValue,
   type DumpInfo,
   type Entry,
   type KeyInfo,
@@ -42,6 +49,8 @@ const MAX_EDIT_BYTES = 1 << 20;
 const FOLLOW_EVERY_MS = 2000;
 
 export type Row = { kind: "entry"; e: Entry } | { kind: "line"; text: string } | { kind: "hex"; offset: number } | { kind: "more" };
+/// The bytes on screen, what they are, and whether they are all of it.
+type Shown = { bytes: Uint8Array; kind: KeyInfo["kind"]; complete: boolean };
 export type Editor = { kind: "rename" } | { kind: "ttl" } | { kind: "string" } | { kind: "add" } | { kind: "row"; index: number; e: Entry };
 
 export interface ValuePanelProps {
@@ -68,6 +77,10 @@ export function createValuePanelModel(props: ValuePanelProps) {
   const [fieldB, setFieldB] = createSignal("");
   const [head, setHead] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
+  const [path, setPath] = createSignal("");
+  const [decoded, setDecoded] = createSignal<DecodedValue | null>(null);
+  const [raw, setRaw] = createSignal(false);
+  const [seriesInfo, setSeriesInfo] = createSignal(false);
   let generation = 0;
   /// A page after the first one is loaded.
   let paged = false;
@@ -78,9 +91,13 @@ export function createValuePanelModel(props: ValuePanelProps) {
     setDone(true);
     setBytes(new Uint8Array());
     setDump(null);
+    setDecoded(null);
     setError(null);
     setEditor(null);
   };
+
+  const isFacts = (i: KeyInfo) => i.viewer === "facts" || (i.viewer === "series" && seriesInfo());
+  const decodable = (i: KeyInfo | null) => !!i && i.viewer === "string" && (i.kind === "gzip" || i.kind === "msgpack");
 
   const loadPage = async (first: boolean) => {
     const i = info();
@@ -92,7 +109,7 @@ export function createValuePanelModel(props: ValuePanelProps) {
       let c = first ? null : cursor();
       if (first && i.viewer === "zset" && byRank() && !filter()) c = { kind: "rank", value: 0 };
       if (first && i.viewer === "list") c = { kind: "rank", value: 0 };
-      const page = await api.valuePage(props.conn.id, key, i.keyType, c, filter() || null);
+      const page = isFacts(i) ? await api.valueFacts(props.conn.id, key, i.keyType) : await api.valuePage(props.conn.id, key, i.keyType, c, filter() || null);
       if (gen !== generation) return;
       const scanned = (i.viewer === "hash" || i.viewer === "set" || i.viewer === "zset") && c?.kind !== "rank";
       const loaded = first ? [] : entries();
@@ -101,7 +118,7 @@ export function createValuePanelModel(props: ValuePanelProps) {
       setDone(page.done);
       if (!page.done) {
         if (i.viewer === "list" || (i.viewer === "zset" && byRank() && !filter())) setCursor({ kind: "rank", value: Number(page.next) });
-        else if (i.viewer === "stream") setCursor({ kind: "streamId", value: page.next! });
+        else if (i.viewer === "stream" || i.viewer === "series") setCursor({ kind: "streamId", value: page.next! });
         else setCursor({ kind: "scan", value: page.cursor });
       }
     } catch (e) {
@@ -142,6 +159,51 @@ export function createValuePanelModel(props: ValuePanelProps) {
     }
   };
 
+  /// A JSON document, or the matches of the path in the path box.
+  const loadJson = async () => {
+    const key = props.selected;
+    if (!key) return;
+    const gen = generation;
+    setLoading(true);
+    try {
+      const doc = await api.valueJson(props.conn.id, key, path().trim() || null);
+      if (gen === generation) setBytes(doc);
+    } catch (e) {
+      if (gen === generation) {
+        setBytes(new Uint8Array());
+        setError(String(e));
+      }
+    } finally {
+      if (gen === generation) setLoading(false);
+    }
+  };
+
+  /// Read the whole string and undo gzip and msgpack.
+  const loadDecoded = async () => {
+    const key = props.selected;
+    if (!key) return;
+    const gen = generation;
+    setLoading(true);
+    try {
+      const d = await api.valueDecoded(props.conn.id, key);
+      if (gen === generation) setDecoded(d);
+    } catch (e) {
+      if (gen === generation) setError(String(e));
+    } finally {
+      if (gen === generation) setLoading(false);
+    }
+  };
+
+  /// The first content of a key that exists: a preview, a document, a dump or a page.
+  const loadBody = async (i: KeyInfo, key: KeyRef) => {
+    if (i.viewer === "string") {
+      await loadChunk(0, PREVIEW_BYTES);
+      if (decodable(i) && (i.length ?? 0) <= MAX_EDIT_BYTES) await loadDecoded();
+    } else if (i.viewer === "json") await loadJson();
+    else if (i.viewer === "raw") setDump(await api.valueDump(props.conn.id, key));
+    else await loadPage(true);
+  };
+
   let lastLoad = 0;
 
   /// One inspect, then the first page or preview.
@@ -158,9 +220,7 @@ export function createValuePanelModel(props: ValuePanelProps) {
       if (gen !== generation) return;
       setInfo(i);
       if (!i.exists) return;
-      if (i.viewer === "string") await loadChunk(0, PREVIEW_BYTES);
-      else if (i.viewer === "raw") setDump(await api.valueDump(props.conn.id, key));
-      else await loadPage(true);
+      await loadBody(i, key);
     } catch (e) {
       if (gen === generation) setError(String(e));
     }
@@ -170,6 +230,9 @@ export function createValuePanelModel(props: ValuePanelProps) {
   createEffect(
     on(identity, () => {
       setFilter("");
+      setPath("");
+      setRaw(false);
+      setSeriesInfo(false);
       void load(props.selected);
     }),
   );
@@ -196,6 +259,9 @@ export function createValuePanelModel(props: ValuePanelProps) {
       if (i.viewer === "string") {
         const chunk = await api.valueChunk(props.conn.id, key, 0, PREVIEW_BYTES);
         if (gen === generation && !deep()) setBytes(chunk);
+        if (gen === generation && decoded()) await loadDecoded();
+      } else if (i.viewer === "json") {
+        await loadJson();
       } else if (i.viewer === "raw") {
         const d = await api.valueDump(props.conn.id, key);
         if (gen === generation) setDump(d);
@@ -229,11 +295,34 @@ export function createValuePanelModel(props: ValuePanelProps) {
 
   createEffect(
     on([filter, byRank], (_v, prev) => {
-      if (prev === undefined || !info() || info()!.viewer === "string" || info()!.viewer === "raw") return;
+      if (prev === undefined || !info() || !isCollection()) return;
       generation++;
       setEntries([]);
       setCursor(null);
       void loadPage(true);
+    }),
+  );
+
+  createEffect(
+    on(seriesInfo, (_v, prev) => {
+      if (prev === undefined || info()?.viewer !== "series") return;
+      generation++;
+      setEntries([]);
+      setCursor(null);
+      setDone(true);
+      setLoading(false);
+      void loadPage(true);
+    }),
+  );
+
+  createEffect(
+    on(path, (_v, prev) => {
+      if (prev === undefined || info()?.viewer !== "json") return;
+      generation++;
+      setError(null);
+      setEditor(null);
+      setLoading(false);
+      void loadJson();
     }),
   );
 
@@ -299,7 +388,15 @@ export function createValuePanelModel(props: ValuePanelProps) {
         break;
       }
       case "string":
-        ok = await mutate({ op: "setString", value: fieldA(), keepTtl: i.ttl !== null }, "SET");
+        if (i.viewer === "json") {
+          try {
+            JSON.parse(fieldA());
+          } catch (e) {
+            setError(`Not valid JSON: ${e instanceof Error ? e.message : String(e)}`);
+            return;
+          }
+          ok = await mutate({ op: "jsonSet", value: fieldA() }, "JSON.SET");
+        } else ok = await mutate({ op: "setString", value: fieldA(), keepTtl: i.ttl !== null }, "SET");
         break;
       case "add":
         switch (i.viewer) {
@@ -372,28 +469,40 @@ export function createValuePanelModel(props: ValuePanelProps) {
     }
   };
 
-  const text = createMemo(() => {
+  /// What the text and hex rows are made of: the string as stored, its decoded form, or a JSON document.
+  const shown = createMemo<Shown | null>(() => {
     const i = info();
-    if (!i || i.viewer !== "string") return null;
-    if (i.kind !== "json" && i.kind !== "text") return null;
-    const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes());
-    if (i.kind === "json" && bytes().length >= (i.length ?? 0) && bytes().length < 1 << 20) {
+    if (!i) return null;
+    if (i.viewer === "json") return { bytes: bytes(), kind: "text", complete: true };
+    if (i.viewer !== "string") return null;
+    const d = decoded();
+    if (d && !raw()) return { bytes: d.bytes, kind: d.kind, complete: !d.truncated };
+    return { bytes: bytes(), kind: i.kind, complete: bytes().length >= (i.length ?? 0) };
+  });
+
+  const text = createMemo(() => {
+    const s = shown();
+    if (!s || (s.kind !== "json" && s.kind !== "text")) return null;
+    const decodedText = new TextDecoder("utf-8", { fatal: false }).decode(s.bytes);
+    if (s.kind === "json" && s.complete && s.bytes.length < 1 << 20) {
       try {
-        return JSON.stringify(JSON.parse(decoded), null, 2);
+        return JSON.stringify(JSON.parse(decodedText), null, 2);
       } catch {
-        return decoded;
+        return decodedText;
       }
     }
-    return decoded;
+    return decodedText;
   });
 
   const rows = createMemo<Row[]>(() => {
     const i = info();
     if (!i || !i.exists) return [];
-    if (i.viewer === "string") {
+    const s = shown();
+    if (s) {
+      if (i.viewer === "json" && s.bytes.length === 0) return [];
       const t = text();
       if (t !== null) return t.split("\n").map((line) => ({ kind: "line", text: line }));
-      const n = Math.ceil(bytes().length / 16);
+      const n = Math.ceil(s.bytes.length / 16);
       return Array.from({ length: n }, (_, k) => ({ kind: "hex", offset: k * 16 }));
     }
     if (i.viewer === "raw") {
@@ -443,18 +552,44 @@ export function createValuePanelModel(props: ValuePanelProps) {
   });
 
   const hexRow = (offset: number) => {
-    const b = bytes().subarray(offset, offset + 16);
+    const b = (shown()?.bytes ?? bytes()).subarray(offset, offset + 16);
     const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join(" ");
     const ascii = Array.from(b, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : ".")).join("");
     return { hex, ascii };
   };
 
   const unit = (i: KeyInfo) =>
-    ({ string: "bytes", hash: "fields", set: "members", zset: "members", list: "items", stream: "entries", raw: "" })[i.viewer];
+    ({ string: "bytes", hash: "fields", set: "members", zset: "members", list: "items", stream: "entries", json: "", facts: "", series: "samples", raw: "" })[
+      i.viewer
+    ];
   const isCollection = () => !!info() && ["hash", "set", "zset", "list", "stream"].includes(info()!.viewer);
   const editableString = () => {
     const i = info();
     return !!i && i.viewer === "string" && (i.kind === "json" || i.kind === "text" || i.kind === "empty") && (i.length ?? 0) <= MAX_EDIT_BYTES;
+  };
+  /// The whole document is on screen and small enough for the editor.
+  const editableJson = () => {
+    const i = info();
+    return !!i && i.viewer === "json" && !path().trim() && bytes().length > 0 && bytes().length <= MAX_EDIT_BYTES && !loading();
+  };
+  const describeDecoded = (d: DecodedValue) =>
+    `, decoded ${fmtBytes(d.bytes.length)} of ${d.kind === "json" ? "JSON" : d.kind}${d.steps.length > 1 ? ` (${d.steps.join(", then ")})` : ""}${d.truncated ? `, cut at ${fmtBytes(MAX_FULL_BYTES)}` : ""}`;
+  const showing = (i: KeyInfo) => {
+    switch (i.viewer) {
+      case "string":
+        return `Showing ${fmtBytes(bytes().length)} of ${fmtBytes(i.length ?? 0)}${i.kind ? `, ${i.kind}` : ""}${decoded() && !raw() ? describeDecoded(decoded()!) : ""}`;
+      case "json":
+        if (loading()) return "Loading…";
+        if (bytes().length === 0) return path().trim() ? "Nothing at this path" : "Not loaded";
+        return `${fmtBytes(bytes().length)} formatted${path().trim() ? `, matches of ${path().trim()}` : ""}`;
+      case "raw":
+        return "No viewer for this type";
+      case "facts":
+        return `${fmtCount(entries().length)} facts`;
+      case "series":
+        if (seriesInfo()) return `${fmtCount(entries().length)} facts`;
+    }
+    return `Showing ${fmtCount(entries().length)} of ${fmtCount(i.length ?? 0)} ${unit(i)}`;
   };
   const rowEditable = () => !!info() && ["hash", "zset", "list"].includes(info()!.viewer);
   const onEditorKey = (e: KeyboardEvent) => {
@@ -491,7 +626,7 @@ export function createValuePanelModel(props: ValuePanelProps) {
     keyBinary: () => isBinary(props.selected),
     renameHint: () => (isBinary(props.selected) ? "A text name; the current name has bytes that cannot be typed" : ""),
     exists: () => info()?.exists,
-    canEditString: () => editableString() && bytes().length >= (info()!.length ?? 0),
+    canEditString: () => (editableString() && bytes().length >= (info()!.length ?? 0)) || editableJson(),
     isCollection,
     addWhat,
     rename: () => openEditor({ kind: "rename" }),
@@ -503,12 +638,9 @@ export function createValuePanelModel(props: ValuePanelProps) {
     expiry: (i: KeyInfo) => (i.ttl === null ? "No expiry" : `Expires in ${fmtTtl(i.ttl)}`),
     hasMem: (i: KeyInfo) => i.mem !== null,
     mem: (i: KeyInfo) => fmtBytes(i.mem),
-    showing: (i: KeyInfo) =>
-      i.viewer === "string"
-        ? `Showing ${fmtBytes(bytes().length)} of ${fmtBytes(i.length ?? 0)}${i.kind ? `, ${i.kind}` : ""}`
-        : i.viewer === "raw"
-          ? "No viewer for this type"
-          : `Showing ${fmtCount(entries().length)} of ${fmtCount(i.length ?? 0)} ${unit(i)}`,
+    showing,
+    /// Module types are named by the registry; the exact `TYPE` string is the tooltip.
+    typeName: (i: KeyInfo) => (["json", "facts", "series"].includes(i.viewer) && i.typeLabel ? i.typeLabel : i.keyType),
 
     editorIs: (ed: Editor, kind: Editor["kind"]) => ed.kind === kind,
     onEditorKey,
@@ -527,6 +659,26 @@ export function createValuePanelModel(props: ValuePanelProps) {
 
     filterable: () => info()?.exists && ["hash", "set", "zset"].includes(info()!.viewer),
     isZset: () => info()!.viewer === "zset",
+    rowRemovable: isCollection,
+
+    isJson: () => !!info()?.exists && info()!.viewer === "json",
+    path,
+    setPath,
+
+    isSeries: () => !!info()?.exists && info()!.viewer === "series",
+    seriesInfo,
+    showSamples: () => setSeriesInfo(false),
+    showSeriesInfo: () => setSeriesInfo(true),
+
+    canDecode: () => !!info()?.exists && decodable(info()),
+    isDecoded: () => !!decoded(),
+    raw,
+    showDecoded: () => setRaw(false),
+    showRaw: () => setRaw(true),
+    decode: () => void loadDecoded(),
+    decodeLabel: () => (loading() ? "Decoding…" : `Decode ${info()!.kind} (${fmtBytes(info()!.length ?? 0)})`),
+    canDecodeAtAll: () => (info()!.length ?? 0) <= MAX_FULL_BYTES,
+
     canLoadFull: () => info()?.viewer === "string" && !info()!.previewComplete && bytes().length < fullEnd(),
     loadFull,
     loadFullLabel: () => (loading() ? "Loading…" : `Load full value (${fmtBytes(fullEnd())})`),

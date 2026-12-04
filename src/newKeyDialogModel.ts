@@ -7,7 +7,16 @@ import { api, type Connection, type MutationOp } from "./api";
 import { confirmWrite } from "./dialogModel";
 import { textKey } from "./keyRef";
 
-type NewType = "string" | "hash" | "set" | "zset" | "list" | "stream";
+type NewType = "string" | "json" | "hash" | "set" | "zset" | "list" | "stream";
+
+function validJson(text: string) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export interface NewKeyDialogProps {
   conn: Connection;
@@ -27,6 +36,8 @@ export function createNewKeyDialogModel(props: NewKeyDialogProps) {
     switch (type()) {
       case "string":
         return { op: "setString", value: a(), keepTtl: false };
+      case "json":
+        return validJson(a()) ? { op: "jsonSet", value: a() } : null;
       case "hash":
         return a() ? { op: "hashSet", field: a(), value: b() } : null;
       case "set":
@@ -72,7 +83,10 @@ export function createNewKeyDialogModel(props: NewKeyDialogProps) {
     setA,
     setB,
     /// Which inputs the chosen type asks for.
-    isString: () => type() === "string",
+    isString: () => type() === "string" || type() === "json",
+    /// Offered where the server has a JSON type.
+    hasJson: () => props.conn.json,
+    valueLabel: () => (type() === "json" ? "Document" : "Value"),
     isFieldValue: () => type() === "hash" || type() === "stream",
     isSingle: () => type() === "set" || type() === "list",
     isZset: () => type() === "zset",
