@@ -164,7 +164,7 @@ impl FoldDecision {
     }
 }
 
-/// User rule for a level, from the connection profile later.
+/// User rule for a level, kept on the stored connection by the shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Override {
     Force,

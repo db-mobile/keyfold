@@ -125,7 +125,21 @@ export function createAppModel() {
         for (let i = 0; i < 120 && c && progress()?.phase !== "complete"; i++) await new Promise((r) => setTimeout(r, 250));
         if (c) {
           await api.scanOptions(c.id, "normal", "primary");
+          // what is set where it is used must come back with the next connect
+          let built = false;
+          const unlisten = await api.onFtsProgress((p) => (built ||= p.session === c.id && p.phase === "ready"));
+          await api.searchFts(c.id, true);
+          for (let i = 0; i < 120 && !built; i++) await new Promise((r) => setTimeout(r, 250));
+          unlisten();
+          await api.treeFoldRule(c.id, "user:", null, "forbid");
+          if ((await api.notifySetting(c.id)).enabled === false) await api.notifyEnable(c.id, true);
+          await api.liveSet(c.id, true);
           await disconnect();
+          await connectProfile(saved.id);
+          const again = conn();
+          const rules = again ? (await api.treeRoot(again.id)).rules : [];
+          api.log("info", `autoprofile reconnected live ${again?.live.phase !== "off"} rules ${JSON.stringify(rules)}`);
+          if (again) await disconnect();
         }
         api.log("info", `autoprofile list ${JSON.stringify(await api.profilesList())}`);
         await api.profileDelete(saved.id);

@@ -3,7 +3,9 @@
 # let its `KEYFOLD_AUTO*` hooks drive it, and check the backend log for
 # what should have happened. Four runs:
 #
-#   profile  test a connection, store it, connect, scan, disconnect, list, delete
+#   profile  test a connection, store it, connect, scan, switch on the
+#            trigram index, live updates and a fold rule, disconnect,
+#            connect again and find all three back, list, delete
 #   switch   connect by URL, scan, switch to another database, scan
 #   tunnel   the stored connection again, through an SSH bastion with a key
 #            that needs its passphrase: the host key is accepted and the
@@ -167,6 +169,11 @@ expect profile "autoprofile test "
 expect profile ", $KEYS_DB0 keys"
 expect profile "stored connection saved"
 expect profile "autoprofile connected smoke test db 0 $KEYS_DB0 keys"
+expect profile "stored settings applied"
+expect profile "trigram_wanted=true trigram=true live_wanted=true"
+expect profile "fold_rules=1"
+expect profile 'autoprofile reconnected live true rules [{"prefix":"user:","prefixRaw":null,"rule":"forbid"}]'
+expect profile '"substringIndex":true'
 expect profile "stored connection deleted"
 expect profile "autoprofile deleted, 0 left"
 clean profile

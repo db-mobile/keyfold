@@ -265,6 +265,18 @@ struct TreeRootDto {
     exact: bool,
     /// When the whole keyspace was last scanned to the end.
     scanned_at: Option<i64>,
+    /// The levels the user always or never wants folded, so the tree
+    /// knows them before it opens one.
+    rules: Vec<FoldRuleDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FoldRuleDto {
+    prefix: String,
+    prefix_raw: Option<String>,
+    /// `force` or `forbid`
+    rule: &'static str,
 }
 
 fn node_dto(session: &Session, reader: &keyfold_core::Index, n: &keyfold_core::Node, delimiter: u8) -> Result<NodeDto, String> {
@@ -348,6 +360,42 @@ fn mode_from(text: Option<&str>) -> Result<Option<IndexMode>, String> {
     match text.filter(|m| !m.is_empty()) {
         Some(m) => Ok(Some(IndexMode::parse(m).ok_or_else(|| format!("unknown index mode {m:?}"))?)),
         None => Ok(None),
+    }
+}
+
+/// Give a new session what its stored connection keeps for it, before its
+/// first scan: the fold rules of its database and the trigram table of an
+/// empty index. A connect by URL has nothing stored.
+pub(crate) async fn prepare(app: &AppHandle, session: &Arc<Session>) -> profiles::SessionSettings {
+    let store = app.state::<Arc<profiles::ProfileStore>>();
+    let settings = profiles::session_settings(&store, &session.profile.id, session.profile.db).await;
+    if let Ok(mut rules) = session.fold_rules.lock() {
+        rules.extend(settings.fold_rules.iter().cloned());
+    }
+    session.fts_wanted.store(settings.substring_index, Ordering::Relaxed);
+    search::ensure_fts(app, session, true).await;
+    settings
+}
+
+/// The rest of what a stored connection keeps, once the session is
+/// registered and its scan has started: live updates, and the trigram
+/// table of an index that no scan is about to fill.
+pub(crate) async fn resume(app: &AppHandle, session: &Arc<Session>, settings: &profiles::SessionSettings) {
+    search::ensure_fts(app, session, false).await;
+    if settings.live {
+        session.resume_live(app.clone()).await;
+    }
+    if *settings != profiles::SessionSettings::default() {
+        let trigram = session.reader.lock().map(|r| r.has_fts()).unwrap_or(false);
+        tracing::info!(
+            id = session.id,
+            trigram_wanted = settings.substring_index,
+            trigram,
+            live_wanted = settings.live,
+            live = session.live_status().phase,
+            fold_rules = settings.fold_rules.len(),
+            "stored settings applied"
+        );
     }
 }
 
@@ -462,6 +510,7 @@ async fn replace_session(
         }
     };
     *session.scan_options.lock().map_err(|_| "options poisoned")? = options;
+    let settings = prepare(app, &session).await;
     {
         let mut map = sessions.map.write().await;
         map.remove(&old.id);
@@ -473,6 +522,7 @@ async fn replace_session(
     if let Err(e) = session.start_default(app.clone()).await {
         tracing::warn!(id = new_id, "scan did not start: {e}");
     }
+    resume(app, &session, &settings).await;
     session.dto().await
 }
 
@@ -624,6 +674,21 @@ async fn tree_root(sessions: State<'_, Sessions>, id: u32) -> Result<TreeRootDto
         reader.reload_meta().map_err(|e| e.to_string())?;
         let root = reader.root().map_err(|e| e.to_string())?;
         let state = session.prefix_state(&reader, b"")?;
+        let mut rules: Vec<FoldRuleDto> = session
+            .fold_rules
+            .lock()
+            .map_err(|_| "rules poisoned")?
+            .iter()
+            .map(|(prefix, rule)| {
+                let (prefix, prefix_raw) = display_and_raw(prefix);
+                FoldRuleDto {
+                    prefix,
+                    prefix_raw,
+                    rule: rule_name(Some(*rule)),
+                }
+            })
+            .collect();
+        rules.sort_by(|a, b| a.prefix.cmp(&b.prefix));
         Ok(TreeRootDto {
             children: root.children,
             classes: root.classes.into(),
@@ -631,6 +696,7 @@ async fn tree_root(sessions: State<'_, Sessions>, id: u32) -> Result<TreeRootDto
             keys: reader.key_count(),
             exact: state.exact,
             scanned_at: state.scanned_at,
+            rules,
         })
     })
     .await
@@ -720,10 +786,20 @@ async fn tree_count(
     .map_err(|e| e.to_string())?
 }
 
-/// Set or clear a per-session fold rule for a level.
+fn rule_name(rule: Option<Override>) -> &'static str {
+    match rule {
+        Some(Override::Force) => "force",
+        Some(Override::Forbid) => "forbid",
+        None => "none",
+    }
+}
+
+/// Set or clear the fold rule of a level, for the session and on the
+/// stored connection, per logical database.
 #[tauri::command]
 async fn tree_fold_rule(
     sessions: State<'_, Sessions>,
+    store: State<'_, Arc<profiles::ProfileStore>>,
     id: u32,
     prefix: String,
     prefix_raw: Option<String>,
@@ -747,6 +823,7 @@ async fn tree_fold_rule(
         }
     }
     session.fold_cache.lock().map_err(|_| "cache poisoned")?.remove(&key);
+    profiles::remember_fold_rule(&store, &session.profile.id, session.profile.db, prefix, prefix_raw, rule).await;
     Ok(())
 }
 

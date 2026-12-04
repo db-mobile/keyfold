@@ -56,7 +56,7 @@ function backend(tree: Record<string, TreeNode[]>, folds: Record<string, FoldInf
     const start = after ? all.findIndex((n) => n.segment === after.segment) + 1 : 0;
     return Promise.resolve({ nodes: all.slice(start, start + 200).map((n) => ({ ...n })), exact: true });
   });
-  const treeRoot = vi.fn(() => Promise.resolve({ children: tree[""].length, classes: CLASSES, delimiter: ":", keys: 1234, exact: true, scannedAt: 1 }));
+  const treeRoot = vi.fn(() => Promise.resolve({ children: tree[""].length, classes: CLASSES, delimiter: ":", keys: 1234, exact: true, scannedAt: 1, rules: [] }));
   const treeFold = vi.fn((_id: number, prefix: string) => (folds[prefix] ? Promise.resolve(folds[prefix]) : Promise.reject(`no fold for ${prefix}`)));
   return { treeChildren, treeRoot, treeFold };
 }
@@ -490,6 +490,72 @@ describe("an on-demand index", () => {
     setProgress(scanProgress({ phase: "paused" }));
     expect(m.canScanAll()).toBe(false);
     expect((await tree(partial())).m.canScanAll()).toBe(false);
+  });
+});
+
+describe("fold rules", () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => leaf("user:", String(i + 1)));
+  const nodes = (children: number) => ({ "": [branch("", "user", { count: children, children })], "user:": ids(children) });
+  const menuOf = (t: Awaited<ReturnType<typeof tree>>, text: string) => {
+    t.m.openMenu({ preventDefault: () => {}, clientX: 1, clientY: 1 } as MouseEvent, t.item(text));
+    return t.m.menu()!;
+  };
+  const rooted = (rules: { prefix: string; prefixRaw: string | null; rule: "force" | "forbid" }[]) => ({
+    treeRoot: () => Promise.resolve({ children: 1, classes: CLASSES, delimiter: ":", keys: 1234, exact: true, scannedAt: 1, rules }),
+  });
+
+  it("marks the level's rule in the menu and sends a new one", async () => {
+    const t = await tree(nodes(5), { impl: { treeFoldRule: vi.fn(() => Promise.resolve()) } });
+    let menu = menuOf(t, "user");
+    expect(t.m.canFold(menu)).toBe(true);
+    expect([t.m.foldMark(menu, "none"), t.m.foldMark(menu, "force"), t.m.foldMark(menu, "forbid")]).toEqual(["✓", undefined, undefined]);
+    t.m.setFoldRule(menu, "forbid");
+    await settle();
+    expect(t.api.treeFoldRule).toHaveBeenCalledWith(4, "user:", null, "forbid");
+    expect(t.m.menu()).toBeNull();
+    menu = menuOf(t, "user");
+    expect(t.m.foldMark(menu, "forbid")).toBe("✓");
+    expect(t.m.foldMark(menu, "none")).toBeUndefined();
+  });
+
+  it("offers no rule for a key without children", async () => {
+    const t = await tree({ "": [leaf("", "config")] });
+    expect(t.m.canFold(menuOf(t, "config"))).toBe(false);
+  });
+
+  it("asks how a small level folds when the stored rule says always", async () => {
+    const t = await tree(nodes(5), { folds: { "user:": foldInfo({ distinct: 5, folds: [fold({ members: 5 })] }) }, impl: rooted([{ prefix: "user:", prefixRaw: null, rule: "force" }]) });
+    expect(t.m.foldMark(menuOf(t, "user"), "force")).toBe("✓");
+    await t.click("user");
+    expect(t.api.treeFold).toHaveBeenCalledWith(4, "user:", null);
+    expect(t.rows().some((r) => r.includes("[fold"))).toBe(true);
+  });
+
+  it("lists a large level as rows when the stored rule says never", async () => {
+    const t = await tree(nodes(150), { folds: { "user:": foldInfo() }, impl: rooted([{ prefix: "user:", prefixRaw: null, rule: "forbid" }]) });
+    await t.click("user");
+    expect(t.api.treeFold).not.toHaveBeenCalled();
+    expect(t.childCalls().some((c) => c.prefix === "user:")).toBe(true);
+  });
+
+  it("lays an open level out again when its rule changes", async () => {
+    const t = await tree(nodes(150), { folds: { "user:": foldInfo() }, impl: { treeFoldRule: () => Promise.resolve() } });
+    await t.click("user");
+    expect(t.rows().some((r) => r.includes("[fold"))).toBe(true);
+    t.m.setFoldRule(menuOf(t, "user"), "forbid");
+    await settle();
+    expect(t.rows().some((r) => r.includes("[fold"))).toBe(false);
+    expect(t.childCalls().some((c) => c.prefix === "user:")).toBe(true);
+    t.m.setFoldRule(menuOf(t, "user"), "none");
+    await settle();
+    expect(t.rows().some((r) => r.includes("[fold"))).toBe(true);
+  });
+
+  it("keeps the rule it had when the backend refuses the change", async () => {
+    const t = await tree(nodes(5), { impl: { treeFoldRule: () => Promise.reject("no") } });
+    t.m.setFoldRule(menuOf(t, "user"), "force");
+    await settle();
+    expect(t.m.foldMark(menuOf(t, "user"), "none")).toBe("✓");
   });
 });
 

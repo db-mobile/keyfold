@@ -10,7 +10,7 @@ import DialogHost from "./dialog";
 import Header from "./Header";
 import { createScanModel } from "./scanModel";
 import { fakeApi } from "./test/fakeApi";
-import { connection, databases } from "./test/fixtures";
+import { connection, databases, liveStatus } from "./test/fixtures";
 
 function header(dbs: Databases | "denied", over: Partial<Connection> = {}) {
   const api = fakeApi({
@@ -113,5 +113,19 @@ describe("the database selector", () => {
   it("says when the number of databases is an assumption", async () => {
     const { select } = header(databases({ count: 16, configured: false }));
     await waitFor(() => expect(select().title).toContain("16 assumed"));
+  });
+});
+
+describe("the live switch", () => {
+  it("says why live updates are off although the connection asks for them", async () => {
+    const why = "Live updates are on for this connection, but the server publishes no key events. Use the switch to enable them on the server.";
+    header(databases(), { live: liveStatus({ phase: "off", error: why }) });
+    const toggle = await screen.findByTitle(why);
+    expect(within(toggle).getByRole("switch")).not.toBeChecked();
+  });
+
+  it("explains itself otherwise", async () => {
+    header(databases());
+    expect(await screen.findByTitle(/^Keep the index live from keyspace notifications/)).toBeInTheDocument();
   });
 });

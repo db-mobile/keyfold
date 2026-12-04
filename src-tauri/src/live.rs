@@ -96,14 +96,22 @@ pub async fn notify_enable(sessions: State<'_, Sessions>, id: u32, confirmed: bo
 /// primary; the status arrives as `live:status`, and each applied batch as
 /// `index:changed` with reason `live`.
 #[tauri::command]
-pub async fn live_set(app: AppHandle, sessions: State<'_, Sessions>, id: u32, on: bool) -> Result<LiveStatusDto, String> {
+pub async fn live_set(
+    app: AppHandle,
+    sessions: State<'_, Sessions>,
+    store: State<'_, Arc<crate::profiles::ProfileStore>>,
+    id: u32,
+    on: bool,
+) -> Result<LiveStatusDto, String> {
     let session = sessions.get(id).await?;
     if on {
         session.require_index()?;
         session.start_live(app).await?;
     } else {
         session.stop_live().await;
+        session.note_live(None);
     }
+    crate::profiles::remember_live(&store, &session.profile.id, on).await;
     Ok(session.live_status())
 }
 
@@ -249,6 +257,32 @@ impl Session {
         }
         self.live_on.store(false, std::sync::atomic::Ordering::Relaxed);
         tracing::info!(id = self.id, "live updates off");
+    }
+
+    /// Why live updates are off although the connection asks for them;
+    /// shown with the header's switch.
+    pub fn note_live(&self, why: Option<String>) {
+        if let Ok(mut last) = self.live_last.lock() {
+            last.error = why;
+        }
+    }
+
+    /// Switch live updates on for a stored connection that asks for them.
+    /// Nothing is changed on the server: when it publishes no key events,
+    /// they stay off for this session and the switch says why.
+    pub async fn resume_live(self: &Arc<Self>, app: AppHandle) {
+        if self.require_index().is_err() {
+            return;
+        }
+        if let Err(e) = self.start_live(app).await {
+            tracing::warn!(id = self.id, "live updates not resumed: {e}");
+            let why = if e.contains("notifications-off") {
+                "Live updates are on for this connection, but the server publishes no key events. Use the switch to enable them on the server.".to_string()
+            } else {
+                format!("Live updates are on for this connection but did not start: {e}")
+            };
+            self.note_live(Some(why));
+        }
     }
 
     pub fn is_prod(&self) -> bool {

@@ -73,6 +73,68 @@ pub struct StoredProfile {
     /// The bastion's password or key passphrase is in the OS keychain.
     #[serde(default)]
     pub ssh_secret_saved: bool,
+    /// Keep a trigram table in every index of this connection (CONCEPT
+    /// 3.3). Set where it is used, by the search header, not in the editor.
+    #[serde(default)]
+    pub substring_index: bool,
+    /// Switch live updates on at every connect (CONCEPT 7). Set by the
+    /// header's toggle.
+    #[serde(default)]
+    pub live: bool,
+    /// Levels of the tree the user always or never wants folded (CONCEPT
+    /// 5.6), set from the tree's menu.
+    #[serde(default)]
+    pub fold_rules: Vec<StoredFoldRule>,
+}
+
+/// A fold rule of one level in one logical database. The level is named
+/// as it crosses the IPC: its prefix as text, and as hex when it is not
+/// UTF-8.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredFoldRule {
+    pub db: i64,
+    pub prefix: String,
+    #[serde(default)]
+    pub prefix_raw: Option<String>,
+    /// `force` or `forbid`
+    pub rule: String,
+}
+
+/// What a session takes from its stored connection besides the profile.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionSettings {
+    pub substring_index: bool,
+    pub live: bool,
+    /// The rules of the session's database, by the level's prefix bytes.
+    pub fold_rules: Vec<(Vec<u8>, keyfold_core::fold::Override)>,
+}
+
+impl StoredProfile {
+    /// The settings a session on database `db` starts with. A rule that
+    /// cannot be read is left out.
+    pub fn session_settings(&self, db: i64) -> SessionSettings {
+        let fold_rules = self
+            .fold_rules
+            .iter()
+            .filter(|r| r.db == db)
+            .filter_map(|r| {
+                let rule = match r.rule.as_str() {
+                    "force" => keyfold_core::fold::Override::Force,
+                    "forbid" => keyfold_core::fold::Override::Forbid,
+                    _ => return None,
+                };
+                crate::wire::bytes_from(&r.prefix, r.prefix_raw.as_deref())
+                    .ok()
+                    .map(|prefix| (prefix, rule))
+            })
+            .collect();
+        SessionSettings {
+            substring_index: self.substring_index,
+            live: self.live,
+            fold_rules,
+        }
+    }
 }
 
 /// The sentinels of a stored connection. Their password is in the
@@ -447,13 +509,13 @@ impl StoredProfile {
             tls_files: self.tls_files.to_core(),
             tag: Tag::parse(&self.tag).ok_or_else(|| format!("unknown tag {:?}", self.tag))?,
             ephemeral_index: self.ephemeral_index,
-            substring_index: false,
+            substring_index: self.substring_index,
             scan_profile: match &self.scan_profile {
                 Some(p) => Some(ScanProfile::parse(p).ok_or_else(|| format!("unknown scan profile {p:?}"))?),
                 None => None,
             },
             scan_target: ScanTarget::parse(&self.scan_target).ok_or_else(|| format!("unknown scan target {:?}", self.scan_target))?,
-            live: false,
+            live: self.live,
             index_mode: match &self.index_mode {
                 Some(m) => Some(IndexMode::parse(m).ok_or_else(|| format!("unknown index mode {m:?}"))?),
                 None => None,
@@ -724,6 +786,9 @@ fn stored_from(profile: ProfileInput, existing: Option<&StoredProfile>) -> Resul
         password_saved: existing.is_some_and(|e| e.password_saved),
         ssh: profile.ssh,
         ssh_secret_saved: existing.is_some_and(|e| e.ssh_secret_saved),
+        substring_index: existing.is_some_and(|e| e.substring_index),
+        live: existing.is_some_and(|e| e.live),
+        fold_rules: existing.map(|e| e.fold_rules.clone()).unwrap_or_default(),
     }
     .validated()
 }
@@ -1360,7 +1425,10 @@ pub async fn connect_profile(
     let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let id = sessions.new_id();
     let session = Arc::new(Session::open_profile(id, profile, cache_dir, None).await?);
-    adopt(&app, &sessions, session).await
+    let settings = crate::prepare(&app, &session).await;
+    adopt(&app, &sessions, Arc::clone(&session)).await?;
+    crate::resume(&app, &session, &settings).await;
+    session.dto().await
 }
 
 /// SSH host keys the user accepted live in the app's own file (CONCEPT
@@ -1490,6 +1558,75 @@ pub async fn remember_index_mode(store: &Arc<ProfileStore>, profile_id: &str, mo
     }
 }
 
+/// The settings of a session's stored connection for its database; the
+/// defaults for a connect by URL, which has none.
+pub async fn session_settings(store: &Arc<ProfileStore>, profile_id: &str, db: i64) -> SessionSettings {
+    let store = Arc::clone(store);
+    let id = profile_id.to_string();
+    match blocking(move || store.get(&id)).await {
+        Ok(Some(p)) => p.session_settings(db),
+        Ok(None) => SessionSettings::default(),
+        Err(e) => {
+            tracing::warn!("stored settings not read: {e}");
+            SessionSettings::default()
+        }
+    }
+}
+
+/// Keep the trigram switch on the stored profile, when the session runs
+/// on one.
+pub async fn remember_substring_index(store: &Arc<ProfileStore>, profile_id: &str, on: bool) {
+    let store = Arc::clone(store);
+    let id = profile_id.to_string();
+    if let Err(e) = blocking(move || store.update(&id, |p| p.substring_index = on)).await {
+        tracing::warn!("trigram setting not saved on the profile: {e}");
+    }
+}
+
+/// Keep the live-updates switch on the stored profile, when the session
+/// runs on one.
+pub async fn remember_live(store: &Arc<ProfileStore>, profile_id: &str, on: bool) {
+    let store = Arc::clone(store);
+    let id = profile_id.to_string();
+    if let Err(e) = blocking(move || store.update(&id, |p| p.live = on)).await {
+        tracing::warn!("live setting not saved on the profile: {e}");
+    }
+}
+
+/// Keep a fold rule of one level on the stored profile, when the session
+/// runs on one. `rule` is `force` or `forbid`; anything else removes the
+/// level's rule.
+pub async fn remember_fold_rule(
+    store: &Arc<ProfileStore>,
+    profile_id: &str,
+    db: i64,
+    prefix: String,
+    prefix_raw: Option<String>,
+    rule: String,
+) {
+    let store = Arc::clone(store);
+    let id = profile_id.to_string();
+    let saved = blocking(move || store.update(&id, |p| p.set_fold_rule(db, prefix, prefix_raw, &rule))).await;
+    if let Err(e) = saved {
+        tracing::warn!("fold rule not saved on the profile: {e}");
+    }
+}
+
+impl StoredProfile {
+    fn set_fold_rule(&mut self, db: i64, prefix: String, prefix_raw: Option<String>, rule: &str) {
+        self.fold_rules
+            .retain(|r| !(r.db == db && r.prefix == prefix && r.prefix_raw == prefix_raw));
+        if rule == "force" || rule == "forbid" {
+            self.fold_rules.push(StoredFoldRule {
+                db,
+                prefix,
+                prefix_raw,
+                rule: rule.to_string(),
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1523,6 +1660,9 @@ mod tests {
             password_saved: true,
             ssh: None,
             ssh_secret_saved: false,
+            substring_index: false,
+            live: false,
+            fold_rules: Vec::new(),
         }
     }
 
@@ -1662,6 +1802,114 @@ mod tests {
         assert_eq!(reopened.remove("a").unwrap().map(|p| p.id).as_deref(), Some("a"));
         assert!(reopened.remove("a").unwrap().is_none());
         assert_eq!(reopened.list().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn rule(db: i64, prefix: &str, rule: &str) -> StoredFoldRule {
+        StoredFoldRule {
+            db,
+            prefix: prefix.into(),
+            prefix_raw: None,
+            rule: rule.into(),
+        }
+    }
+
+    /// What is set where it is used (CONCEPT 3.3, 5.6, 7) is kept with
+    /// the connection: a file from before has none of it, a save from the
+    /// editor does not lose it, and an export does not carry it.
+    #[test]
+    fn the_settings_of_a_connection_are_kept_with_it() {
+        let old: StoredProfile = serde_json::from_str(r#"{"id":"x","name":"n","host":"h","port":1,"tag":"dev"}"#).unwrap();
+        assert!(!old.substring_index && !old.live && old.fold_rules.is_empty());
+        assert_eq!(old.session_settings(0), SessionSettings::default());
+
+        let stored = StoredProfile {
+            substring_index: true,
+            live: true,
+            fold_rules: vec![rule(0, "user:", "forbid"), rule(2, "user:", "force")],
+            ..sample("a", "orders")
+        };
+        let session = stored.to_profile_with(None, None, None).unwrap();
+        assert!(session.substring_index && session.live);
+
+        let (store, dir) = temp_store("settings");
+        store.upsert(stored.clone()).unwrap();
+        let reopened = ProfileStore::new(dir.join("data").join("profiles.json"));
+        assert_eq!(reopened.get("a").unwrap().unwrap(), stored);
+
+        let edited = stored_from(
+            ProfileInput {
+                name: "orders (eu)".into(),
+                ..ProfileInput::from(&stored)
+            },
+            Some(&stored),
+        )
+        .unwrap();
+        assert_eq!(edited.name, "orders (eu)");
+        assert!(edited.substring_index && edited.live);
+        assert_eq!(edited.fold_rules, stored.fold_rules);
+        let fresh = stored_from(ProfileInput::from(&stored), None).unwrap();
+        assert!(!fresh.substring_index && !fresh.live && fresh.fold_rules.is_empty());
+
+        let text = export_text(std::slice::from_ref(&stored)).unwrap();
+        for absent in ["substringIndex", "live", "foldRules"] {
+            assert!(!text.contains(absent), "{absent} in {text}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fold_rules_are_per_database_and_one_per_level() {
+        let mut p = sample("a", "orders");
+        p.set_fold_rule(0, "user:".into(), None, "force");
+        p.set_fold_rule(0, "user:".into(), None, "forbid");
+        p.set_fold_rule(2, "user:".into(), None, "force");
+        p.set_fold_rule(0, "bin:\\xff:".into(), Some("62696e3aff3a".into()), "force");
+        p.set_fold_rule(0, "order:".into(), None, "sometimes");
+        assert_eq!(p.fold_rules.len(), 3);
+
+        use keyfold_core::fold::Override;
+        let mut zero = p.session_settings(0).fold_rules;
+        zero.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            zero,
+            [(b"bin:\xff:".to_vec(), Override::Force), (b"user:".to_vec(), Override::Forbid)]
+        );
+        assert_eq!(p.session_settings(2).fold_rules, [(b"user:".to_vec(), Override::Force)]);
+        assert!(p.session_settings(5).fold_rules.is_empty());
+
+        p.set_fold_rule(0, "user:".into(), None, "none");
+        assert_eq!(p.session_settings(0).fold_rules.len(), 1);
+        assert_eq!(p.session_settings(2).fold_rules.len(), 1, "another database keeps its rule");
+
+        p.fold_rules.push(rule(0, "odd:", "maybe"));
+        p.fold_rules.push(StoredFoldRule {
+            prefix_raw: Some("zz".into()),
+            ..rule(0, "bad:", "force")
+        });
+        assert_eq!(p.session_settings(0).fold_rules.len(), 1, "what cannot be read is left out");
+    }
+
+    #[tokio::test]
+    async fn a_change_where_it_is_used_reaches_the_stored_connection() {
+        let (store, dir) = temp_store("remember");
+        store.upsert(sample("a", "orders")).unwrap();
+        let store = Arc::new(store);
+        remember_substring_index(&store, "a", true).await;
+        remember_live(&store, "a", true).await;
+        remember_fold_rule(&store, "a", 3, "user:".into(), None, "forbid".into()).await;
+        let got = session_settings(&store, "a", 3).await;
+        assert!(got.substring_index && got.live);
+        assert_eq!(got.fold_rules, [(b"user:".to_vec(), keyfold_core::fold::Override::Forbid)]);
+
+        remember_live(&store, "a", false).await;
+        remember_fold_rule(&store, "a", 3, "user:".into(), None, "none".into()).await;
+        let got = session_settings(&store, "a", 3).await;
+        assert!(got.substring_index && !got.live && got.fold_rules.is_empty());
+
+        remember_live(&store, "127.0.0.1_6379_0", true).await;
+        assert_eq!(session_settings(&store, "127.0.0.1_6379_0", 0).await, SessionSettings::default());
+        assert_eq!(store.list().unwrap().len(), 1, "a connect by URL stores nothing");
         let _ = std::fs::remove_dir_all(dir);
     }
 

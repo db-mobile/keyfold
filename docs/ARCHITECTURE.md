@@ -619,10 +619,27 @@ Measured on the 1M-key index with `keyfold fold <index> user:` (350,000
 numeric ids): decision 0.1 ms, summary 220 ms, buckets 100 ms, literal
 siblings 20 ms; the hex level `order:` (200,000 ids) takes 740 ms for the
 literal scan because only the numeric class can be excluded in SQL.
-Per-session rules can force or forbid a fold (`tree_fold_rule`); rules on
-the connection profile, renamed levels, custom id classes, affix stripping
-and regex filters are not implemented yet, nor is the `fold_stats` table
-used as the persistent cache.
+A level can be told to always or never fold from the tree's menu ("Fold
+this level": Automatic, Always fold, Never fold). The rule is kept on the
+stored connection, per logical database and by the level's exact prefix
+(`tree_fold_rule`); the tree gets the rules with its root, so a small
+level that must fold asks for its fold and a large one that must not is
+listed as rows. Renamed levels, rules by path pattern, custom id classes,
+affix stripping and regex filters are not implemented yet, nor is the
+`fold_stats` table used as the persistent cache.
+
+Settings kept with a stored connection, besides what its editor shows:
+the trigram switch, the live-updates switch and the fold rules
+(`substringIndex`, `live`, `foldRules` in `profiles.json`; older files
+load without them). Each is written when it is changed where it is used
+and applied when a session opens, also after a database switch or a
+change of the index mode. An index without its trigram table gets one:
+before the first scan when it is empty, so the scan fills it, otherwise in
+the background once no scan holds the writer. Live updates are switched on
+again, but nothing is changed on the server for it: when the server
+publishes no key events they stay off for the session and the switch's
+tooltip says why. They are not part of the editor or of an export; a
+duplicate carries them, a connect by URL keeps none.
 
 ### Values
 
@@ -835,8 +852,7 @@ six-node cluster of one image in about five seconds.
 
 Not in these steps: sorting the flat list by other columns, filters, caching
 the lazily fetched metadata into the index, folding search
-results (CONCEPT 5.6 "later"), persisting the trigram setting on a profile
-(it lives with the index file until profiles exist), verifying regex
+results (CONCEPT 5.6 "later"), verifying regex
 results on the server, editing binary values, typing a key name or a
 pattern that is not UTF-8,
 type conversion of a key, pattern deletes while a scan runs (the scan owns

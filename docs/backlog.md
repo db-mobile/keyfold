@@ -43,11 +43,18 @@ that left it open and what it would take.
 - A stored connection whose password is missing from the keychain asks
   for it at connect since 2026-11-29, for that session; storing it again
   is done in the editor.
-- Stored on the profile today: tag, default db, TLS flags, scan profile and
-  target (a header change is written back), the ephemeral-index override.
-  Still living with the session or the index file: trigram table on or off
-  (step six), fold rules and renamed levels (step four), the live-updates
-  flag (step eight).
+- Stored on the profile: tag, default db, TLS flags, scan profile and
+  target (a header change is written back), the ephemeral-index override,
+  and since 2026-12-04 the trigram switch, the live-updates switch and the
+  fold rules, each written where it is changed and applied at every
+  connect and database switch. Still open: the two switches are not in
+  the editor and none of the three travels in an export; a connect by URL
+  keeps none of them; with the trigram switch on, an ephemeral index (the
+  prod default) builds its table at every connect; a connection whose
+  live updates cannot start says so only in the switch's tooltip. Not
+  exercised against a server: the path where the server publishes no key
+  events at connect, and the settings after a database switch (the smoke
+  run covers disconnect and connect).
 - Groups (a name on the connection) and reordering within a group exist
   since 2026-11-29. Still open: drag and drop, folders as objects that can
   be collapsed or renamed in one place, moving a connection past another
@@ -95,6 +102,12 @@ that left it open and what it would take.
 - Custom id-class regexes, affix stripping ("left-most literal part"),
   regex filters inside a fold, folding of search results and of the flat
   list (step four).
+- Fold rules (always, never) are set from the tree's menu and kept with
+  the connection since 2026-12-04. Still open: renaming a level
+  (`{userId}`, CONCEPT 5.6); rules by path pattern, as the concept words
+  it, where the code keys them by a level's exact prefix; a list of the
+  rules of a connection and a way to clear them in one place; a mark in
+  the tree on a level that has a rule.
 - `fold_stats` persistence (the table exists; results are cached per
   session with 5 % drift invalidation).
 - Keys with non-UTF-8 names are opened, edited and deleted by their exact
@@ -107,8 +120,9 @@ that left it open and what it would take.
 - Sorting by other columns and column filters (step two).
 - Verifying regex results on the server (step six; only globs and
   substrings have a server pattern).
-- A per-profile trigram setting and its "offer after 500 ms" prompt are
-  built; the setting is not persisted (see profiles).
+- The trigram setting and its "offer after 500 ms" prompt are built, and
+  the setting is kept on the stored connection since 2026-12-04 (see
+  profiles).
 
 ## Values (CONCEPT 6)
 

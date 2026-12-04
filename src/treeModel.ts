@@ -19,6 +19,7 @@ import {
   type Connection,
   type DeleteTarget,
   type FoldInfo,
+  type FoldRule,
   type KeyRef,
   type ScanProgress,
   type TreeAfter,
@@ -104,6 +105,11 @@ export function createTreeModel(props: TreeProps) {
   let scrollEl: HTMLDivElement | undefined;
   const [branches, setBranches] = createStore<Record<string, Branch | undefined>>({});
   const [folds, setFolds] = createStore<Record<string, FoldInfo | "loading" | undefined>>({});
+  /// The user's fold rules by branch key; they come with the root and are kept on the stored connection.
+  const [rules, setRules] = createStore<Record<string, FoldRule | undefined>>({});
+  const ruleOf = (key: string): FoldRule => rules[key] ?? "none";
+  /// A level asks the backend how it folds when it is large or the user always wants it folded, never when they forbade it.
+  const mayFold = (key: string, children: number) => ruleOf(key) !== "forbid" && (children >= FOLD_AT || ruleOf(key) === "force");
   const [open, setOpen] = createStore<Record<string, boolean | undefined>>({});
   const [queries, setQueries] = createStore<Record<string, { text: string; count: number | null } | undefined>>({});
   const [root, setRoot] = createSignal<TreeRoot | null>(null);
@@ -254,7 +260,29 @@ export function createTreeModel(props: TreeProps) {
     if (!b) setBranches(key, { ...emptyBranch(n.prefix, n.prefixRaw), expanded: true });
     else setBranches(key, "expanded", true);
     if (b && (b.rows.length > 0 || folds[key])) return;
-    if (n.children >= FOLD_AT) void decideFold(key, n.prefix, n.prefixRaw);
+    if (mayFold(key, n.children)) void decideFold(key, n.prefix, n.prefixRaw);
+    else void loadWindow(key, null);
+  };
+
+  /// Always fold a level, never fold it, or let the heuristics decide. The
+  /// backend keeps the rule; an open level is laid out again under it.
+  const setRule = async (n: TreeNode, rule: FoldRule) => {
+    const key = branchKey(n.prefix, n.prefixRaw);
+    try {
+      await api.treeFoldRule(props.conn.id, n.prefix, n.prefixRaw, rule);
+    } catch (e) {
+      toast(`Fold rule for ${n.prefix}*: ${e}`, "error");
+      return;
+    }
+    setRules(key, rule === "none" ? undefined : rule);
+    const b = branches[key];
+    if (!b) return;
+    batch(() => {
+      setFolds(key, undefined);
+      setBranches(key, { ...b, rows: [], complete: false });
+    });
+    if (!b.expanded) return;
+    if (mayFold(key, n.children)) void decideFold(key, n.prefix, n.prefixRaw);
     else void loadWindow(key, null);
   };
 
@@ -354,6 +382,7 @@ export function createTreeModel(props: TreeProps) {
       .treeRoot(props.conn.id)
       .then((r) => {
         setRoot(r);
+        for (const rule of r.rules) setRules(branchKey(rule.prefix, rule.prefixRaw), rule.rule);
         if (!branches[""]) setBranches("", { ...emptyBranch("", null), expanded: true });
         return loadWindow("", null);
       })
@@ -658,6 +687,13 @@ export function createTreeModel(props: TreeProps) {
     scanTitle: (c: TreeMenu) => `The server walks all its keys; only the ones under this prefix cross the network. Now ${freshness(c.node)}.`,
     scanNode: (c: TreeMenu) => {
       void scanSubtree(c.node, true);
+      setMenu(null);
+    },
+    /// A level with children can be told how to fold.
+    canFold: (c: TreeMenu) => c.node.children > 0,
+    foldMark: (c: TreeMenu, rule: FoldRule) => (ruleOf(branchKey(c.node.prefix, c.node.prefixRaw)) === rule ? "✓" : undefined),
+    setFoldRule: (c: TreeMenu, rule: FoldRule) => {
+      void setRule(c.node, rule);
       setMenu(null);
     },
     canOpenKey: (c: TreeMenu) => c.node.key !== null,

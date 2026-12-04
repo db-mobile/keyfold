@@ -373,6 +373,8 @@ export interface TreeRoot {
   exact: boolean;
   /// When the whole keyspace was last scanned to the end.
   scannedAt: number | null;
+  /// The levels the user always or never wants folded.
+  rules: { prefix: string; prefixRaw: string | null; rule: Exclude<FoldRule, "none"> }[];
 }
 
 export type TreeSort = "name" | "count" | "numeric";

@@ -181,7 +181,9 @@ export function createHeaderModel(props: HeaderProps) {
     isOpenDb: (db: number) => db === props.conn.db,
     keysLabel: (keys: number) => (keys ? `${fmtCount(keys)} keys` : "empty"),
     liveTitle: () =>
-      props.conn.notify?.enabled === false
+      props.conn.live.phase === "off" && props.conn.live.error
+        ? props.conn.live.error
+        : props.conn.notify?.enabled === false
         ? `Keyspace notifications are off on the server (notify-keyspace-events="${props.conn.notify.value ?? ""}")`
         : "Keep the index live from keyspace notifications (opt-in; costs server CPU)",
     showBanner: () => banner().length > 0 || offersPrimary(),

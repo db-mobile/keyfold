@@ -152,6 +152,19 @@ export default function Tree(props: TreeProps) {
             <MenuItem title={m.scanTitle(c())} onClick={() => m.scanNode(c())}>
               {m.scanLabel(c())}
             </MenuItem>
+            <Show when={m.canFold(c())}>
+              <div class="menu-separator" />
+              <div class="menu-heading">Fold this level</div>
+              <MenuItem accel={m.foldMark(c(), "none")} title="Fold when most children look like ids" onClick={() => m.setFoldRule(c(), "none")}>
+                Automatic
+              </MenuItem>
+              <MenuItem accel={m.foldMark(c(), "force")} title="Kept with the connection, for this database" onClick={() => m.setFoldRule(c(), "force")}>
+                Always fold
+              </MenuItem>
+              <MenuItem accel={m.foldMark(c(), "forbid")} title="Kept with the connection, for this database" onClick={() => m.setFoldRule(c(), "forbid")}>
+                Never fold
+              </MenuItem>
+            </Show>
             <div class="menu-separator" />
             <MenuItem danger onClick={() => m.deletePrefix(c())}>
               Delete {m.approx()}{m.menuCount(c())} keys under it…

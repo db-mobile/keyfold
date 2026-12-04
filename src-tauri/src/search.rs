@@ -14,6 +14,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::Sessions;
+use crate::session::Session;
 use crate::wire::{bytes_from, display_and_raw};
 
 #[derive(Debug, Clone, Serialize)]
@@ -165,10 +166,66 @@ pub async fn search_cancel(sessions: State<'_, Sessions>, id: u32) -> Result<(),
 
 /// Build (or drop) the trigram table in the background, from the keys
 /// already in the index, with `search:fts` progress events. Needs the
-/// index writer, so it waits for no scan to be running.
+/// index writer, so it waits for no scan to be running. The choice is
+/// kept on the stored connection once it has taken effect.
 #[tauri::command]
-pub async fn search_fts(app: AppHandle, sessions: State<'_, Sessions>, id: u32, enable: bool) -> Result<(), String> {
+pub async fn search_fts(
+    app: AppHandle,
+    sessions: State<'_, Sessions>,
+    store: State<'_, Arc<crate::profiles::ProfileStore>>,
+    id: u32,
+    enable: bool,
+) -> Result<(), String> {
     let session = sessions.get(id).await?;
+    let work = start_fts(&app, &session, enable).await?;
+    let store = Arc::clone(&store);
+    tokio::spawn(async move {
+        if let Ok(Ok(phase)) = work.await
+            && (phase == "ready" || phase == "dropped")
+        {
+            session.fts_wanted.store(enable, Ordering::Relaxed);
+            crate::profiles::remember_substring_index(&store, &session.profile.id, enable).await;
+        }
+    });
+    Ok(())
+}
+
+/// Build the trigram table the stored connection asks for, when the index
+/// has none and no scan holds the writer. An empty index gets its table
+/// before this returns, so the scan that follows fills it; any other is
+/// built in the background, unless `only_empty` (a scan is about to
+/// start and needs the writer; the table is then built when it ends).
+pub(crate) async fn ensure_fts(app: &AppHandle, session: &Arc<Session>, only_empty: bool) {
+    if !session.fts_wanted.load(Ordering::Relaxed) || session.require_index().is_err() || session.is_scanning().await {
+        return;
+    }
+    let (has, empty) = {
+        let Ok(mut reader) = session.reader.lock() else { return };
+        if let Err(e) = reader.reload_meta() {
+            tracing::warn!(id = session.id, "index not read for the trigram table: {e}");
+            return;
+        }
+        (reader.has_fts(), reader.key_count() == 0)
+    };
+    if has || (only_empty && !empty) {
+        return;
+    }
+    match start_fts(app, session, true).await {
+        Ok(work) if empty => {
+            let _ = work.await;
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(id = session.id, "trigram table not built: {e}"),
+    }
+}
+
+/// Take the writer and build or drop the trigram table on a task of its
+/// own; the task ends with the last phase it emitted.
+async fn start_fts(
+    app: &AppHandle,
+    session: &Arc<Session>,
+    enable: bool,
+) -> Result<tokio::task::JoinHandle<Result<String, String>>, String> {
     session.require_index()?;
     if session.is_scanning().await {
         return Err("wait for the scan to finish".into());
@@ -177,8 +234,9 @@ pub async fn search_fts(app: AppHandle, sessions: State<'_, Sessions>, id: u32, 
         return Err("index is busy".into());
     };
     session.fts_cancel.store(false, Ordering::Relaxed);
-    let s = Arc::clone(&session);
-    tokio::spawn(async move {
+    let s = Arc::clone(session);
+    let app = app.clone();
+    Ok(tokio::spawn(async move {
         let app2 = app.clone();
         let sid = s.id;
         let cancel = Arc::clone(&s.fts_cancel);
@@ -228,8 +286,8 @@ pub async fn search_fts(app: AppHandle, sessions: State<'_, Sessions>, id: u32, 
         .unwrap_or_else(|e| panic!("fts task failed: {e}"));
         tracing::info!(id = sid, enable, outcome = ?outcome, took = ?t.elapsed(), "search_fts");
         s.return_writer(index).await;
-    });
-    Ok(())
+        outcome
+    }))
 }
 
 /// Walk the server with `SCAN MATCH` for this query and reconcile the

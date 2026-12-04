@@ -271,6 +271,9 @@ pub struct Session {
     search_cancel: Mutex<Arc<AtomicBool>>,
     /// Raised to abort a trigram table build.
     pub fts_cancel: Arc<AtomicBool>,
+    /// The stored connection wants a trigram table in this index; it is
+    /// built when the index has none and no scan holds the writer.
+    pub fts_wanted: AtomicBool,
     /// Write-through outcomes that arrived while a scan (or another
     /// operation) owned the writer; applied when it comes back.
     pending: Mutex<Vec<Outcome>>,
@@ -398,6 +401,7 @@ impl Session {
             search_interrupt,
             search_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             fts_cancel: Arc::new(AtomicBool::new(false)),
+            fts_wanted: AtomicBool::new(false),
             pending: Mutex::new(Vec::new()),
             delete: tokio::sync::Mutex::new(None),
         })
@@ -801,6 +805,9 @@ impl Session {
                 *j = None;
             }
             let next = session.queue.lock().ok().and_then(|mut q| q.pop_front());
+            if next.is_none() {
+                crate::search::ensure_fts(&app, &session, false).await;
+            }
             if let Some(prefix) = next {
                 start_next(session, app, prefix);
             }
